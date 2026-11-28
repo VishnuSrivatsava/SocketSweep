@@ -5,6 +5,7 @@ import type { FileType } from "./fileTypeSummary";
 import type { SearchFolder, SearchResponse } from "./searchResults";
 import type { ScanNode, ScanResponse } from "./scanView";
 import { formatBytes } from "./formatBytes";
+import { usePagingFocus } from "./usePagingFocus";
 
 const isSelectableFile = (node: ScanNode) => node.type === "file" && node.counted;
 
@@ -34,7 +35,9 @@ export function SearchFiles({ scope, folder, category, busy, onZoom, onNuke }: {
   const offsets = pagination.scope === pageScope ? pagination.offsets : [0];
   const skip = offsets[offsets.length - 1];
   const [retry, setRetry] = useState(0);
-  const key = JSON.stringify([pageScope, root_path, read_only, total_size, query, skip, retry]);
+  const pageKey = (offset: number, attempt: number) =>
+    JSON.stringify([pageScope, root_path, read_only, total_size, query, offset, attempt]);
+  const key = pageKey(skip, retry);
   const [state, setState] = useState<{ key: string; data?: SearchResponse; error?: string }>({ key: "" });
   useEffect(() => {
     if (!query && !fileType) return;
@@ -49,6 +52,11 @@ export function SearchFiles({ scope, folder, category, busy, onZoom, onNuke }: {
   // Hide the previous query/revision/page synchronously, before its effect cleans up.
   const data = state.key === key ? state.data : undefined;
   const error = state.key === key ? state.error : undefined;
+  const { region, rememberFocus } = usePagingFocus(key, data ? "ready" : error ? "error" : "loading");
+  const goToPage = (nextOffsets: number[], trigger: HTMLButtonElement) => {
+    rememberFocus(pageKey(nextOffsets[nextOffsets.length - 1], retry), trigger);
+    setPagination({ scope: pageScope, offsets: nextOffsets });
+  };
   const submit = () => {
     if (!input) return;
     if (input !== query) setSelection(null);
@@ -81,7 +89,7 @@ export function SearchFiles({ scope, folder, category, busy, onZoom, onNuke }: {
     ? data ? `Showing ${range} files` : error ? "Files unavailable" : "Loading files…"
     : data ? `Showing ${range} matches for “${query}”` : error ? "Search unavailable"
       : activeFolder ? "Search names in this folder." : "Search names in the completed scan.";
-  return <section aria-label={category ? "Files by type" : "Search"} className="flex-1 min-h-0 overflow-y-auto px-6 pb-4">
+  return <section ref={region} aria-label={category ? "Files by type" : "Search"} className="flex-1 min-h-0 overflow-y-auto px-6 pb-4">
     {category ? <div className="flex items-center gap-3 py-3">
       <h2 className="text-sm font-semibold text-zinc-200">{FILE_TYPE_LABELS[category.kind]}</h2>
       <button type="button" autoFocus disabled={busy} onClick={category.clear}
@@ -102,7 +110,7 @@ export function SearchFiles({ scope, folder, category, busy, onZoom, onNuke }: {
     </div>}
     <div className="flex flex-wrap items-center justify-between gap-3 pb-3">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-zinc-400">
-        <p role="status" className="break-all">{status}</p>
+        <p role="status" data-page-status tabIndex={-1} className="break-all">{status}</p>
         {!category && <span id="search-selection-count" role="status" className={selectedCount ? "text-accent-300" : "sr-only"}>
           {selectedCount === 1 ? "1 file selected" : selectedCount > 1 ? `${selectedCount.toLocaleString("en-US")} files selected` : ""}
         </span>}
@@ -113,13 +121,19 @@ export function SearchFiles({ scope, folder, category, busy, onZoom, onNuke }: {
           className="text-accent-400 hover:underline">Clear selection</button>}
       </div>
       <div className="flex gap-2 shrink-0 text-xs">
-        <button disabled={busy || !data || skip === 0} onClick={() => setPagination({ scope: pageScope, offsets: offsets.slice(0, -1) })}
+        <button data-page-action="previous" disabled={busy || !data || skip === 0}
+          onClick={event => goToPage(offsets.slice(0, -1), event.currentTarget)}
           className="text-zinc-300 hover:underline disabled:text-zinc-600">Previous</button>
-        <button disabled={busy || !data?.has_more} onClick={() => setPagination({ scope: pageScope, offsets: [...offsets, skip + results.length] })}
+        <button data-page-action="next" disabled={busy || !data?.has_more}
+          onClick={event => goToPage([...offsets, skip + results.length], event.currentTarget)}
           className="text-zinc-300 hover:underline disabled:text-zinc-600">Next</button>
       </div>
     </div>
-    {error && <div role="alert" className="text-xs text-red-400 py-2">{error} <button onClick={() => setRetry(value => value + 1)} className="underline">Retry</button></div>}
+    {error && <div role="alert" className="text-xs text-red-400 py-2">{error} <button data-page-action="retry" disabled={busy}
+      onClick={event => {
+        rememberFocus(pageKey(skip, retry + 1), event.currentTarget);
+        setRetry(retry + 1);
+      }} className="underline">Retry</button></div>}
     {data && results.length === 0 && <p className="text-sm text-zinc-400 py-4">
       {category ? "No files of this type in the scan." : `No matching names in this ${activeFolder ? "folder" : "scan"}.`}
     </p>}
