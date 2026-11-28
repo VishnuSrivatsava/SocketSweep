@@ -461,8 +461,10 @@
     check(appsPanel().textContent.includes("Full app totals remain unknown") && appsPanel().textContent.includes("Missing and unreadable"),
       "Package coverage was presented as complete");
     check(appRows()[0].textContent.includes("0.0 B") || appRows()[0].textContent.includes("0 B"), "Zero scanned bytes were lost");
-    button("Next").click();
+    button("Next").focus();
+    await pressKey("Enter");
     await waitFor(() => appRows()[0]?.textContent.includes("com.fixture100"), "Second package page missing");
+    check(document.activeElement === button("Next"), "Next package page lost keyboard focus");
     button("Next").click();
     await waitFor(() => appRows().length === 5, "Last package page missing");
     button("Previous").click();
