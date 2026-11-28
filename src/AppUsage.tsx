@@ -3,12 +3,15 @@ import { getAppUsage } from "./scanIpc";
 import type { AppUsageResponse } from "./appUsageSummary";
 import type { ScanResponse } from "./scanView";
 import { formatBytes } from "./formatBytes";
+import { usePagingFocus } from "./usePagingFocus";
 
 export function AppUsage({ scope, busy }: { scope: ScanResponse; busy: boolean }) {
   const { generation, revision, total_size, errors, skipped } = scope;
   const [skip, setSkip] = useState(0);
   const [retry, setRetry] = useState(0);
-  const key = JSON.stringify([generation, revision, total_size, errors, skipped, skip, retry]);
+  const pageKey = (offset: number, attempt: number) =>
+    JSON.stringify([generation, revision, total_size, errors, skipped, offset, attempt]);
+  const key = pageKey(skip, retry);
   const [state, setState] = useState<{ key: string; data?: AppUsageResponse; error?: string }>({ key: "" });
   useEffect(() => {
     let current = true;
@@ -21,16 +24,25 @@ export function AppUsage({ scope, busy }: { scope: ScanResponse; busy: boolean }
   }, [generation, revision, total_size, errors, skipped, skip, key]);
   const data = state.key === key ? state.data : undefined;
   const error = state.key === key ? state.error : undefined;
-  return <section aria-label="Package-folder usage" className="flex-1 min-h-0 overflow-y-auto px-6 pb-4">
+  const { region, rememberFocus } = usePagingFocus(key, data ? "ready" : error ? "error" : "loading");
+  const goToPage = (offset: number, trigger: HTMLButtonElement) => {
+    rememberFocus(pageKey(offset, retry), trigger);
+    setSkip(offset);
+  };
+  return <section ref={region} aria-label="Package-folder usage" className="flex-1 min-h-0 overflow-y-auto px-6 pb-4">
     <p className="text-xs text-zinc-400 pt-3">Values cover scanned package folders. Full app totals remain unknown.
       Missing and unreadable locations remain unknown.</p>
     <p className="text-xs text-zinc-500 py-2">Package IDs come from folder names and may include leftovers from uninstalled apps.</p>
     <p className="text-xs text-zinc-500 break-all">Scan root: <span className="font-mono">{scope.root_path}</span></p>
     <p className="text-xs text-zinc-500 py-2">{errors.toLocaleString("en-US")} access errors · {skipped.toLocaleString("en-US")} excluded or duplicate entries</p>
-    <p role="status" className="text-xs text-zinc-300 py-2">{data
+    <p role="status" data-page-status tabIndex={-1} className="text-xs text-zinc-300 py-2">{data
       ? `${formatBytes(data.attributed_size)} in package folders · ${formatBytes(data.unattributed_size)} unattributed · ${data.total_packages.toLocaleString("en-US")} package IDs`
       : error ? "Package-folder usage unavailable" : "Loading package folders…"}</p>
-    {error && <div role="alert" className="text-xs text-red-400 py-2">{error} <button disabled={busy} onClick={() => setRetry(value => value + 1)} className="underline">Retry</button></div>}
+    {error && <div role="alert" className="text-xs text-red-400 py-2">{error} <button data-page-action="retry" disabled={busy}
+      onClick={event => {
+        rememberFocus(pageKey(skip, retry + 1), event.currentTarget);
+        setRetry(retry + 1);
+      }} className="underline">Retry</button></div>}
     {data?.total_packages === 0 && <p className="text-sm text-zinc-400 py-4">No package folders were recognized in this scanned scope.</p>}
     <table aria-busy={!data && !error} className="w-full text-xs text-left">
       <caption className="sr-only">Scanned package-folder bytes, sorted by package ID</caption>
@@ -42,9 +54,11 @@ export function AppUsage({ scope, busy }: { scope: ScanResponse; busy: boolean }
       </tr>)}</tbody>
     </table>
     {data && <div className="flex gap-2 items-center py-3 text-xs">
-      <button disabled={busy || skip === 0} onClick={() => setSkip(Math.max(0, skip - 100))} className="rounded bg-zinc-800 px-3 py-2 disabled:opacity-40">Previous</button>
+      <button data-page-action="previous" disabled={busy || skip === 0}
+        onClick={event => goToPage(Math.max(0, skip - 100), event.currentTarget)} className="rounded bg-zinc-800 px-3 py-2 disabled:opacity-40">Previous</button>
       <span className="text-zinc-500">{data.packages.length} entries on this page</span>
-      <button disabled={busy || data.next_skip === null} onClick={() => { if (data.next_skip !== null) setSkip(data.next_skip); }} className="rounded bg-zinc-800 px-3 py-2 disabled:opacity-40">Next</button>
+      <button data-page-action="next" disabled={busy || data.next_skip === null}
+        onClick={event => { if (data.next_skip !== null) goToPage(data.next_skip, event.currentTarget); }} className="rounded bg-zinc-800 px-3 py-2 disabled:opacity-40">Next</button>
     </div>}
   </section>;
 }
