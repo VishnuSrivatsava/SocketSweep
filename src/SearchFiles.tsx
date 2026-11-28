@@ -8,6 +8,9 @@ import { formatBytes } from "./formatBytes";
 import { usePagingFocus } from "./usePagingFocus";
 
 const isSelectableFile = (node: ScanNode) => node.type === "file" && node.counted;
+// Keep in sync with MAX_SEARCH_QUERY_BYTES in scan_store.rs.
+const MAX_SEARCH_QUERY_BYTES = 255;
+const utf8 = new TextEncoder();
 
 export function SearchFiles({ scope, folder, category, busy, onZoom, onNuke }: {
   scope: ScanResponse;
@@ -20,6 +23,7 @@ export function SearchFiles({ scope, folder, category, busy, onZoom, onNuke }: {
   const { generation, revision, root_path, read_only, total_size } = scope;
   const [input, setInput] = useState("");
   const [query, setQuery] = useState("");
+  const tooLong = input.length > MAX_SEARCH_QUERY_BYTES || utf8.encode(input).length > MAX_SEARCH_QUERY_BYTES;
   const [selection, setSelection] = useState<{ scope: string; ids: Set<number> } | null>(null);
   const searchInput = useRef<HTMLInputElement>(null);
   const [entireScan, setEntireScan] = useState(false);
@@ -58,10 +62,19 @@ export function SearchFiles({ scope, folder, category, busy, onZoom, onNuke }: {
     setPagination({ scope: pageScope, offsets: nextOffsets });
   };
   const submit = () => {
-    if (!input) return;
+    if (!input || tooLong) return;
     if (input !== query) setSelection(null);
     setQuery(input);
     setPagination({ scope: pageScope, offsets: [0] });
+  };
+  const clearSearch = () => {
+    setInput("");
+    setQuery("");
+    setPagination({ scope: pageScope, offsets: [0] });
+    setSelection(null);
+    setRetry(0);
+    setState({ key: "" });
+    searchInput.current?.focus();
   };
   const results = data?.results ?? [];
   const pageFileIds = category ? [] : results.filter(({ node }) => isSelectableFile(node)).map(({ node }) => node.id);
@@ -94,13 +107,22 @@ export function SearchFiles({ scope, folder, category, busy, onZoom, onNuke }: {
       <h2 className="text-sm font-semibold text-zinc-200">{FILE_TYPE_LABELS[category.kind]}</h2>
       <button type="button" autoFocus disabled={busy} onClick={category.clear}
         className="text-xs text-accent-400 hover:underline">Clear filter</button>
-    </div> : <form className="flex items-center gap-2 py-3" onSubmit={event => { event.preventDefault(); submit(); }}>
-      <input id="search-input" ref={searchInput} value={input} disabled={busy}
-        onChange={event => setInput(event.target.value)}
-        placeholder={activeFolder ? "Search names in this folder" : "Search names in this scan"}
-        className="flex-1 bg-zinc-900 border border-zinc-700 rounded px-3 py-1.5 text-sm text-zinc-200" />
-      <button type="submit" id="search-submit" disabled={busy || !input}
-        className="px-3 py-1.5 rounded-lg text-xs font-medium bg-zinc-800 text-zinc-300 border border-zinc-700/50 disabled:text-zinc-600">Search</button>
+    </div> : <form className="py-3" onSubmit={event => { event.preventDefault(); submit(); }}>
+      <div className="flex items-center gap-2">
+        <input id="search-input" ref={searchInput} value={input} disabled={busy}
+          aria-label="Search file and folder names" aria-invalid={tooLong}
+          aria-describedby={tooLong ? "search-length-error" : undefined}
+          onChange={event => setInput(event.target.value)}
+          placeholder={activeFolder ? "Search names in this folder" : "Search names in this scan"}
+          className="min-w-0 flex-1 bg-zinc-900 border border-zinc-700 rounded px-3 py-1.5 text-sm text-zinc-200" />
+        <button type="submit" id="search-submit" disabled={busy || !input || tooLong}
+          className="px-3 py-1.5 rounded-lg text-xs font-medium bg-zinc-800 text-zinc-300 border border-zinc-700/50 disabled:text-zinc-600">Search</button>
+        {(input || query) && <button type="button" disabled={busy} onClick={clearSearch}
+          className="shrink-0 text-xs text-accent-400 hover:underline disabled:text-zinc-600">Clear search</button>}
+      </div>
+      <p id="search-length-error" role="status" className={tooLong ? "mt-2 text-xs text-red-400" : "sr-only"}>
+        {tooLong ? `Search text is too long (maximum ${MAX_SEARCH_QUERY_BYTES} UTF-8 bytes).` : ""}
+      </p>
     </form>}
     {folder && <div className="flex flex-wrap items-center gap-2 pb-3 text-xs text-zinc-400">
       <span className="min-w-0 break-all">{activeFolder ? "Folder: " + activeFolder.name : "Entire scan"}</span>
