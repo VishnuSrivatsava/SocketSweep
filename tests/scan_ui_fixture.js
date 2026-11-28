@@ -222,7 +222,7 @@
       }
       if (command === "get_search_results") {
         const category = args.fileType;
-        check(typeof args.query === "string" && args.query.length <= 255
+        check(typeof args.query === "string" && new TextEncoder().encode(args.query).length <= 255
           && (category ? args.query === "" && args.folderId === null : args.query !== ""), "Invalid search filter");
         check(Number.isInteger(args.skip) && args.skip >= 0, "Invalid search skip");
         check(args.folderId === null || args.folderId === 1, "Unexpected search folder");
@@ -694,12 +694,17 @@
     const searchRows = () => [...document.querySelectorAll(".search-result-row")];
     const searchCheckbox = (row = searchRows()[0]) => row?.querySelector('input[type="checkbox"]');
     const selectionCount = () => document.querySelector("#search-selection-count")?.textContent ?? "";
-    const searchFor = text => {
-      const input = document.querySelector("#search-input");
+    const searchField = () => document.querySelector("#search-input");
+    const searchSubmit = () => document.querySelector("#search-submit");
+    const setSearchText = (text, inputType = "insertText") => {
+      const input = searchField();
       const set = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
       set.call(input, text);
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-      document.querySelector("#search-submit").click();
+      input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType, data: text }));
+    };
+    const searchFor = text => {
+      setSearchText(text);
+      searchSubmit().click();
     };
     const searchNext = () => [...document.querySelectorAll("button")].find(item => item.textContent.trim() === "Next" && !item.disabled);
     zoomFolder();
@@ -714,6 +719,40 @@
     check(document.activeElement === searchCheckbox(), "First search checkbox is missing from the tab order");
     await pressKey("Space");
     check(searchCheckbox().checked && selectionCount() === "1 file selected", "Space did not select a search result");
+    check(searchField().getAttribute("aria-label") === "Search file and folder names", "Search field has no persistent name");
+    holdSearch = true;
+    searchNext().click();
+    await waitFor(() => resolveSearch, "Folder page to clear did not start");
+    setSearchText("", "deleteContentBackward");
+    button("Clear search").focus();
+    await pressKey("Enter");
+    await waitFor(() => !selectionCount() && document.activeElement === searchField(), "Clear search did not reset selection and focus");
+    resolveSearch();
+    resolveSearch = undefined;
+    await pause(30);
+    check(searchField().value === "" && searchRows().length === 0 && !searchNext() && !button("Clear search")
+      && button("Search entire scan"), "Cleared search restored a stale page or changed scope");
+
+    const searchCalls = () => calls.filter(call => call.command === "get_search_results");
+    const queriesBeforePaste = searchCalls().length;
+    const atLimit = " " + "\u00e9".repeat(126) + "x ";
+    setSearchText(atLimit + " ", "insertFromPaste");
+    check(searchSubmit().disabled && searchField().getAttribute("aria-invalid") === "true"
+      && document.getElementById(searchField().getAttribute("aria-describedby"))?.textContent.includes("255 UTF-8 bytes"),
+    "Oversized multibyte paste was not described or blocked");
+    await pressKey("Enter");
+    check(searchCalls().length === queriesBeforePaste, "Oversized search reached IPC");
+    setSearchText(atLimit, "insertFromPaste");
+    check(!searchSubmit().disabled && searchField().getAttribute("aria-invalid") === "false", "255-byte multibyte search was blocked");
+    await pressKey("Enter");
+    await waitFor(() => searchCalls().length === queriesBeforePaste + 1, "255-byte search did not reach IPC");
+    check(searchCalls().at(-1).args.query === atLimit && searchCalls().at(-1).args.folderId === 1
+      && searchCalls().at(-1).args.skip === 0, "Search altered whitespace, scope, or offset after clearing");
+    searchFor("nested");
+    await waitFor(() => searchRows().length === 37, "Cleared query could not be entered again");
+    check(!searchCheckbox().checked && !selectionCount(), "Cleared query restored its selection");
+    searchCheckbox().click();
+
     holdSearch = true;
     searchNext().focus();
     await pressKey("Enter");
