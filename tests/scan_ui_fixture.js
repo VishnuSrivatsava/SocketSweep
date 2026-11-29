@@ -301,7 +301,7 @@
     const end = Date.now() + timeout;
     while (!predicate()) { if (Date.now() > end) throw Error(message); await pause(20); }
   };
-  const button = text => [...document.querySelectorAll("button")].find(item => item.textContent.trim() === text && !item.disabled);
+  const button = text => [...document.querySelectorAll("button:not([hidden] *)")].find(item => item.textContent.trim() === text && !item.disabled);
   const rows = () => [...document.querySelectorAll(".file-row")];
   const zoomFolder = () => [...rows().find(item => item.textContent.includes("large-folder")).querySelectorAll("button")]
     .find(item => item.textContent.trim() === "Zoom").click();
@@ -717,10 +717,10 @@
 
     // Search: bounded pages, a superseded held response, retry, malformed
     // recovery, and ID-only deletion. No rescan is ever allowed here.
-    const searchRows = () => [...document.querySelectorAll(".search-result-row")];
+    const searchRows = () => [...document.querySelectorAll(".search-result-row:not([hidden] *)")];
     const searchCheckbox = (row = searchRows()[0]) => row?.querySelector('input[type="checkbox"]');
-    const selectionCount = () => document.querySelector("#search-selection-count")?.textContent ?? "";
-    const searchField = () => document.querySelector("#search-input");
+    const selectionCount = () => document.querySelector("#search-selection-count:not([hidden] *)")?.textContent ?? "";
+    const searchField = () => document.querySelector("#search-input:not([hidden] *)");
     const searchSubmit = () => document.querySelector("#search-submit");
     const setSearchText = (text, inputType = "insertText") => {
       const input = searchField();
@@ -732,7 +732,16 @@
       setSearchText(text);
       searchSubmit().click();
     };
-    const searchNext = () => [...document.querySelectorAll("button")].find(item => item.textContent.trim() === "Next" && !item.disabled);
+    const searchNext = () => button("Next");
+    const searchBackButton = () => button("Back to search results");
+    const showResultFolder = async row => {
+      const opener = row.querySelector("[data-search-result]");
+      opener.focus();
+      await pressKey("Enter");
+      await waitFor(() => searchBackButton() && rows().length > 0 && !searchField(), "Search result did not open the storage map");
+      check(document.activeElement === searchBackButton(), "Inspecting a search result did not focus the return button");
+      return opener;
+    };
     zoomFolder();
     await waitFor(() => button("Search this folder"), "Folder search entry point missing");
     button("Search this folder").click();
@@ -778,6 +787,20 @@
     await waitFor(() => searchRows().length === 37, "Cleared query could not be entered again");
     check(!searchCheckbox().checked && !selectionCount(), "Cleared query restored its selection");
     searchCheckbox().click();
+    searchNext().click();
+    await waitFor(() => searchRows()[0]?.textContent.includes("nested-37"), "Second folder-scoped page missing before inspecting");
+    searchCheckbox().click();
+    const folderSearchCalls = searchCalls().length;
+    const folderOpener = await showResultFolder(searchRows()[0]);
+    check(rows()[0].textContent.includes("large-folder"), "Folder-scoped result opened a different folder");
+    await pressKey("Enter");
+    await waitFor(() => document.activeElement === folderOpener, "Returning to folder-scoped search did not focus the original result");
+    check(searchField().value === "nested" && button("Search entire scan") && searchCheckbox().checked
+      && selectionCount() === "2 files selected" && searchRows()[0].textContent.includes("nested-37")
+      && searchCalls().length === folderSearchCalls, "Returning from a folder lost the scoped page or selection");
+    button("Previous").click();
+    await waitFor(() => searchRows()[0]?.textContent.includes("nested-0"), "Returning from a folder lost the previous page");
+    check(searchCheckbox().checked, "Returning from a folder lost an earlier page's selection");
 
     holdSearch = true;
     searchNext().focus();
@@ -893,6 +916,15 @@
       && !row.textContent.includes(" file-0 ") && !row.textContent.includes(" file-1 "));
     searchCheckbox(target).click();
     check(selectionCount() === "1 file selected", "Search target could not be selected before deletion");
+    const wholeSearchCalls = searchCalls().length;
+    const wholeOpener = await showResultFolder(target);
+    check(rows()[0].textContent.includes("fixture"), "Whole-scan result opened a different folder");
+    button("Search").focus();
+    await pressKey("Enter");
+    await waitFor(() => document.activeElement === wholeOpener, "Returning via Search did not focus the original result");
+    check(searchField().value === "file" && searchRows()[0].textContent.includes(" file-100 ")
+      && searchCheckbox(target).checked && selectionCount() === "1 file selected"
+      && searchCalls().length === wholeSearchCalls, "Returning from a whole-scan result lost its page or selection");
     const targetLabel = target.querySelector('[aria-label^="Delete "]').getAttribute("aria-label");
     const deletesBeforeSearch = calls.filter(call => call.command === "delete_item").length;
     const trigger = target.querySelector('[aria-label^="Delete "]');
@@ -1206,9 +1238,36 @@
     check(toast, "No toast for dismissal integration");
     toast.click();
     await waitFor(() => !toast.isConnected, "App did not remove the dismissed toast");
+
+    button("Search").click();
+    await waitFor(searchField, "Search unavailable before testing a deletion while browsing");
+    searchFor("file");
+    await waitFor(() => searchNext(), "Search paging unavailable before testing a deletion while browsing");
+    searchNext().click();
+    await waitFor(() => searchRows()[0]?.textContent.includes(" file-100 "), "Second search page missing before map deletion");
+    searchCheckbox().click();
+    const searchesBeforeMapDelete = searchCalls().length;
+    await showResultFolder(searchRows()[0]);
+    const mapDelete = document.querySelector('section[aria-label="Files and folders"] [aria-label="Delete  file-0 "]');
+    check(mapDelete, "Map deletion target missing");
+    mapDelete.click();
+    await waitFor(() => button("NUKE IT"), "Map deletion confirmation missing");
+    const beforeMapDelete = revision;
+    button("NUKE IT").click();
+    await waitFor(() => revision === beforeMapDelete + 1 && !document.querySelector("dialog") && searchBackButton(),
+      "Map deletion did not finish");
+    check(searchCalls().length === searchesBeforeMapDelete, "A hidden search fetched results during map deletion");
+    searchBackButton().focus();
+    await pressKey("Enter");
+    await waitFor(() => searchRows()[0]?.textContent.includes(" file-1 "), "Returning after a deletion did not refresh search page one");
+    check(searchField().value === "file" && !selectionCount() && !button("Previous") && searchCalls().at(-1).args.skip === 0
+      && searchCalls().at(-1).args.revision === revision && document.activeElement === searchField(),
+    "Returning after a deletion retained a stale selection, page, or focus");
+    await showResultFolder(searchRows()[0]);
     emptyScan = true;
     document.querySelector("#btn-rescan").click();
     await waitFor(() => rows().length === 1, "Empty scan missing");
+    check(!searchBackButton() && !searchField(), "A fresh scan kept the prior search");
     button("File types").click();
     await waitFor(typesReady, "Empty file-type summary missing");
     checkTypes(0);

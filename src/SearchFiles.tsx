@@ -12,12 +12,13 @@ const isSelectableFile = (node: ScanNode) => node.type === "file" && node.counte
 const MAX_SEARCH_QUERY_BYTES = 255;
 const utf8 = new TextEncoder();
 
-export function SearchFiles({ scope, folder, category, busy, onZoom, onNuke }: {
+export function SearchFiles({ scope, folder, category, active = true, busy, onZoom, onNuke }: {
   scope: ScanResponse;
   folder: SearchFolder | null;
   category?: { kind: FileType; clear: () => void };
+  active?: boolean;
   busy: boolean;
-  onZoom: (id: number) => void;
+  onZoom: (folderId: number, resultId: number) => void;
   onNuke: (id: number, trigger: HTMLButtonElement) => void;
 }) {
   const { generation, revision, root_path, read_only, total_size } = scope;
@@ -43,8 +44,9 @@ export function SearchFiles({ scope, folder, category, busy, onZoom, onNuke }: {
     JSON.stringify([pageScope, root_path, read_only, total_size, query, offset, attempt]);
   const key = pageKey(skip, retry);
   const [state, setState] = useState<{ key: string; data?: SearchResponse; error?: string }>({ key: "" });
+  const hasReply = state.key === key;
   useEffect(() => {
-    if (!query && !fileType) return;
+    if (!active || hasReply || (!query && !fileType)) return;
     let current = true;
     void getSearchResults({ generation, revision, root_path, read_only, total_size }, query, skip, activeFolder, fileType).then(data => {
       if (current) setState({ key, data });
@@ -52,10 +54,10 @@ export function SearchFiles({ scope, folder, category, busy, onZoom, onNuke }: {
       if (current) setState({ key, error: String(error) });
     });
     return () => { current = false; };
-  }, [generation, revision, root_path, read_only, total_size, query, skip, activeFolder, fileType, key]);
+  }, [generation, revision, root_path, read_only, total_size, query, skip, activeFolder, fileType, key, active, hasReply]);
   // Hide the previous query/revision/page synchronously, before its effect cleans up.
-  const data = state.key === key ? state.data : undefined;
-  const error = state.key === key ? state.error : undefined;
+  const data = hasReply ? state.data : undefined;
+  const error = hasReply ? state.error : undefined;
   const { region, rememberFocus } = usePagingFocus(key, data ? "ready" : error ? "error" : "loading");
   const goToPage = (nextOffsets: number[], trigger: HTMLButtonElement) => {
     rememberFocus(pageKey(nextOffsets[nextOffsets.length - 1], retry), trigger);
@@ -173,8 +175,8 @@ export function SearchFiles({ scope, folder, category, busy, onZoom, onNuke }: {
         </div>
         <span className="text-xs text-zinc-300 font-mono shrink-0">{node.counted ? formatBytes(node.size) : "—"}</span>
         <div className="flex flex-col gap-2 shrink-0 text-xs">
-          <button disabled={busy || node.parent_id === null}
-            onClick={() => onZoom(node.type === "directory" ? node.id : node.parent_id!)}
+          <button data-search-result={category ? undefined : node.id} disabled={busy || node.parent_id === null}
+            onClick={() => onZoom(node.type === "directory" ? node.id : node.parent_id!, node.id)}
             className="text-accent-400 hover:underline">Show folder</button>
           <button aria-label={`Delete ${node.name}`} disabled={busy || !node.can_delete} onClick={event => onNuke(node.id, event.currentTarget)}
             className="text-red-400 hover:underline disabled:text-zinc-600">Delete</button>
