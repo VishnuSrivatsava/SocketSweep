@@ -7,6 +7,7 @@ import type { SearchFolder } from "./searchResults";
 import { parseFileTypes } from "./fileTypeSummary";
 import type { FileType } from "./fileTypeSummary";
 import { parseAppUsage } from "./appUsageSummary";
+import type { AppUsageSort } from "./appUsageSummary";
 import { parseScanComparison } from "./scanComparison";
 
 export async function getLargestFiles(scope: Parameters<typeof parseLargestFiles>[1], limit: number) {
@@ -54,7 +55,7 @@ export async function deleteScanNode(scope: ScanScope, nodeId: number) {
 }
 
 
-export async function getAppUsage(scope: Parameters<typeof parseAppUsage>[1], skip: number) {
-  const raw = await invoke<string>("get_app_usage", { generation: scope.generation, revision: scope.revision, skip });
-  return parseAppUsage(raw, scope, skip);
+export async function getAppUsage(scope: Parameters<typeof parseAppUsage>[1], skip: number, sort: AppUsageSort) {
+  const raw = await invoke<string>("get_app_usage", { generation: scope.generation, revision: scope.revision, skip, sort });
+  return parseAppUsage(raw, scope, skip, sort);
 }

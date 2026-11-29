@@ -174,18 +174,22 @@
       check(!unavailable, "Snapshot unavailable");
       check(args.generation === scope().generation && args.revision === revision, "Stale mock snapshot");
       if (command === "get_app_usage") {
+        check(["scanned_size", "package_id"].includes(args.sort), "Invalid package sort mode");
         if (failApps) { failApps = false; throw "Fixture package query failure"; }
         const stats = summary();
         const all = emptyScan ? [] : Array.from({ length: 205 }, (_, id) => ({
           package_id: `com.fixture${String(id).padStart(3, "0")}`,
-          scanned_size: id === 0 ? 0 : 1, locations: 1,
+          scanned_size: id === 204 ? (revision === 0 ? 9 : 0) : id === 0 ? 0 : 1, locations: 1,
         }));
+        if (args.sort === "scanned_size") all.sort((a, b) => b.scanned_size - a.scanned_size
+          || (a.package_id < b.package_id ? -1 : 1));
+        const attributed = all.reduce((total, row) => total + row.scanned_size, 0);
         const end = Math.min(args.skip + 100, all.length);
         const response = {
           ...scope(), total_size: stats.total_size, errors: stats.errors, skipped: stats.skipped,
-          total_packages: all.length, attributed_size: emptyScan ? 0 : 204,
-          unattributed_size: stats.total_size - (emptyScan ? 0 : 204),
-          skip: args.skip, next_skip: end < all.length ? end : null,
+          total_packages: all.length, attributed_size: attributed,
+          unattributed_size: stats.total_size - attributed,
+          skip: args.skip, next_skip: end < all.length ? end : null, sort: args.sort,
           packages: all.slice(args.skip, end),
         };
         if (invalidApps) { invalidApps = false; response.packages = null; }
@@ -446,6 +450,8 @@
     fileViewport.scrollTop = 0;
     const appsPanel = () => document.querySelector('section[aria-label="Package-folder usage"]');
     const appRows = () => [...document.querySelectorAll(".app-usage-row")];
+    const appId = (row = 0) => appRows()[row]?.querySelector("th")?.textContent;
+    const appQuery = () => calls.filter(call => call.command === "get_app_usage").at(-1).args;
     holdApps = true;
     button("Package folders").click();
     await waitFor(() => resolveApps, "Pending package query missing");
@@ -460,6 +466,26 @@
     check(document.documentElement.scrollWidth <= innerWidth, "Package view overflowed horizontally");
     check(appsPanel().textContent.includes("Full app totals remain unknown") && appsPanel().textContent.includes("Missing and unreadable"),
       "Package coverage was presented as complete");
+    const appTotals = appsPanel().querySelector('[role="status"]').textContent;
+    check(appId() === "com.fixture204" && appId(1) === "com.fixture001" && appId(2) === "com.fixture002"
+      && appQuery().sort === "scanned_size" && appsPanel().querySelector('th[aria-sort="descending"]'),
+    "Package size default missed a large package or sorted ties incorrectly");
+    button("Next").click();
+    await waitFor(() => appId() === "com.fixture100", "Second size-sorted package page missing");
+    holdApps = true;
+    resolveApps = undefined;
+    button("Next").click();
+    await waitFor(() => resolveApps && appQuery().skip === 200, "Pending size-sorted page missing");
+    const sortSelect = appsPanel().querySelector("select");
+    sortSelect.value = "package_id";
+    sortSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    await waitFor(() => appId() === "com.fixture000", "Switching package sort did not show the first page by ID");
+    resolveApps();
+    await pause(30);
+    check(appQuery().sort === "package_id" && appQuery().skip === 0 && appId() === "com.fixture000"
+      && appsPanel().querySelector('th[aria-sort="ascending"]')
+      && appsPanel().querySelector('[role="status"]').textContent === appTotals,
+    "Changing package sort kept an old page, order, or altered totals");
     check(appRows()[0].textContent.includes("0.0 B") || appRows()[0].textContent.includes("0 B"), "Zero scanned bytes were lost");
     holdApps = true;
     resolveApps = undefined;
@@ -1059,8 +1085,8 @@
     checkTypes(734);
     button("Package folders").click();
     await waitFor(() => appRows().length === 100, "Package view missing after deletion");
-    check(calls.filter(call => call.command === "get_app_usage").at(-1).args.revision === revision,
-      "Package query used a stale deletion revision");
+    check(appQuery().revision === revision && appId() === "com.fixture001",
+      "Package query used a stale revision or ordering after deletion");
     button("Largest files").click();
     await waitFor(() => largestRows().length === 25, "Largest files missing after type refresh");
     const nested = largestRows().find(row => row.textContent.includes("/large-folder/"));
