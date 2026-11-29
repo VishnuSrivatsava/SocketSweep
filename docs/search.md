@@ -31,6 +31,11 @@ browsing shows. Deleted subtrees are absent because their keys leave the
 catalog's parent indexes. Directory results offer **Show folder** on the
 directory itself; file results open the parent.
 
+After inspecting a folder, choose **Back to search results** to return to the
+same query, scope, page, and selection. If a deletion changes the scan, the
+query and scope are retained, paging returns to the first page, and selection
+is cleared.
+
 ## Pagination and scope
 
 - Pages hold at most 100 results in the live index's deterministic
