@@ -148,3 +148,16 @@ fails with `EPERM`. The former publication failed before readiness in that
 fixture; atomic rename succeeds, while existing-file/symlink rejection and
 owner-EOF tests remain enforced. This models the missing permission, not a full
 Android SELinux environment. Physical-device confirmation remains required.
+
+## Android emulator smoke test
+
+Run **Emulator smoke** from the Actions tab, or run
+`gh workflow run emulator-smoke.yml --ref main`. This opt-in workflow boots a
+fresh Android 13 x86-64 AVD and builds the daemon from the selected revision.
+
+The ignored Rust test starts the production owned session over ADB. It verifies
+authentication, the exact three-file scan, shutdown acknowledgement, and removal
+of the session's ADB forward and directory. The fixture is staged in a unique
+shared-storage directory and removed after the test. On failure, the Rust test
+reports the failed stage without printing the token, scanned paths, or raw
+daemon output. USB transport and root-manager behavior still require a device.
