@@ -1,5 +1,5 @@
 import type { SearchFolder } from "./searchResults";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { StorageMap } from "./StorageMap";
 import { formatBytes } from "./formatBytes";
 import type { ScanResponse } from "./scanView";
@@ -43,6 +43,10 @@ export function ResultScreen({
   const [expanded, setExpanded] = useState(() => new Set([data.root.id]));
   const [mode, setMode] = useState<"map" | "largest" | "types" | "search" | "apps">("map");
   const [searchFolder, setSearchFolder] = useState<SearchFolder | null>(null);
+  const [searchVisit, setSearchVisit] = useState(0);
+  const [searchReturn, setSearchReturn] = useState<number | null>(null);
+  const searchPanel = useRef<HTMLDivElement>(null);
+  const searchBackButton = useRef<HTMLButtonElement>(null);
   const [mapVisible, setMapVisible] = useState(true);
   const mapPanel = useRef<HTMLDivElement>(null);
   const view = useScanView(data, zoomId, mode === "map");
@@ -52,6 +56,30 @@ export function ResultScreen({
     setZoomId(id);
     setMode("map");
   };
+  const zoomFromSearch = (folderId: number, resultId: number) => {
+    setSearchReturn(resultId);
+    onZoom(folderId);
+  };
+  const startSearch = (folder: SearchFolder | null) => {
+    setSearchReturn(null);
+    setSearchFolder(folder);
+    setSearchVisit(visit => visit + 1);
+    setMode("search");
+  };
+  const selectView = (next: Exclude<typeof mode, "search">) => {
+    if (next !== "map" || mode !== "map") setSearchReturn(null);
+    setMode(next);
+  };
+  useLayoutEffect(() => {
+    if (searchReturn === null) return;
+    if (mode === "map") searchBackButton.current?.focus();
+    if (mode === "search") {
+      const panel = searchPanel.current;
+      const result = panel?.querySelector<HTMLButtonElement>(`[data-search-result="${searchReturn}"]:enabled`);
+      (result ?? panel?.querySelector<HTMLInputElement>("#search-input"))?.focus();
+      setSearchReturn(null);
+    }
+  }, [mode, searchReturn]);
   const toggle = (id: number) => setExpanded(previous => {
     const next = new Set(previous);
     if (next.has(id)) next.delete(id); else next.add(id);
@@ -134,17 +162,26 @@ export function ResultScreen({
 
       <div className="flex items-start gap-2 px-4 pb-2 shrink-0">
         <div className="flex flex-1 gap-2 min-w-0 overflow-x-auto [&>button]:shrink-0 [&>button]:whitespace-nowrap" role="group" aria-label="Scan view">
-          <button aria-pressed={mode === "map"} disabled={busy} onClick={() => setMode("map")}
+          <button aria-pressed={mode === "map"} disabled={busy} onClick={() => selectView("map")}
             className={`px-3 py-2 rounded-lg text-xs ${mode === "map" ? "bg-zinc-700 text-white" : "bg-zinc-900 text-zinc-400"}`}>Storage map</button>
-          <button aria-pressed={mode === "largest"} disabled={busy} onClick={() => setMode("largest")}
+          <button aria-pressed={mode === "largest"} disabled={busy} onClick={() => selectView("largest")}
             className={`px-3 py-2 rounded-lg text-xs ${mode === "largest" ? "bg-zinc-700 text-white" : "bg-zinc-900 text-zinc-400"}`}>Largest files</button>
-          <button aria-pressed={mode === "types"} disabled={busy} onClick={() => setMode("types")}
+          <button aria-pressed={mode === "types"} disabled={busy} onClick={() => selectView("types")}
             className={`px-3 py-2 rounded-lg text-xs ${mode === "types" ? "bg-zinc-700 text-white" : "bg-zinc-900 text-zinc-400"}`}>File types</button>
-          <button aria-pressed={mode === "search"} disabled={busy} onClick={() => { setSearchFolder(null); setMode("search"); }}
+          <button aria-pressed={mode === "search"} disabled={busy} onClick={() => {
+            if (searchReturn !== null) setMode("search");
+            else if (mode !== "search" || searchFolder) startSearch(null);
+          }}
             className={`px-3 py-2 rounded-lg text-xs ${mode === "search" ? "bg-zinc-700 text-white" : "bg-zinc-900 text-zinc-400"}`}>Search</button>
-          <button aria-pressed={mode === "apps"} disabled={busy} onClick={() => setMode("apps")}
+          <button aria-pressed={mode === "apps"} disabled={busy} onClick={() => selectView("apps")}
             className={`px-3 py-2 rounded-lg text-xs ${mode === "apps" ? "bg-zinc-700 text-white" : "bg-zinc-900 text-zinc-400"}`}>Package folders</button>
         </div>
+        {mode === "map" && searchReturn !== null && (
+          <button type="button" ref={searchBackButton} disabled={busy} onClick={() => setMode("search")}
+            className="shrink-0 whitespace-nowrap rounded-lg px-3 py-2 text-xs bg-zinc-800 text-accent-300 hover:bg-zinc-700">
+            Back to search results
+          </button>
+        )}
         {mode === "map" && (
           <button
             type="button"
@@ -163,7 +200,14 @@ export function ResultScreen({
           </button>
         )}
       </div>
-      {mode === "apps" ? <AppUsage key={data.revision} scope={data} busy={busy} /> : mode === "types" ? <FileTypes scope={data} busy={busy} onZoom={onZoom} onNuke={onNuke} /> : mode === "largest" ? <LargestFiles scope={data} busy={busy} onZoom={onZoom} onNuke={onNuke} /> : mode === "search" ? <SearchFiles key={searchFolder?.id ?? "all"} scope={data} folder={searchFolder} busy={busy} onZoom={onZoom} onNuke={onNuke} /> : <div className={`flex-1 min-h-0 grid gap-3 px-4 pb-3 ${mapVisible
+      {(mode === "search" || searchReturn !== null) && (
+        <div ref={searchPanel} hidden={mode !== "search"}
+          className={mode === "search" ? "flex flex-col flex-1 min-h-0" : "hidden"}>
+          <SearchFiles key={searchVisit} scope={data} folder={searchFolder} active={mode === "search"}
+            busy={busy} onZoom={zoomFromSearch} onNuke={onNuke} />
+        </div>
+      )}
+      {mode === "apps" ? <AppUsage key={data.revision} scope={data} busy={busy} /> : mode === "types" ? <FileTypes scope={data} busy={busy} onZoom={onZoom} onNuke={onNuke} /> : mode === "largest" ? <LargestFiles scope={data} busy={busy} onZoom={onZoom} onNuke={onNuke} /> : mode === "map" && <div className={`flex-1 min-h-0 grid gap-3 px-4 pb-3 ${mapVisible
         ? "grid-rows-[7rem_minmax(0,1fr)] md:grid-rows-1 md:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]"
         : "grid-cols-1 grid-rows-1"}`}>
       <div id="storage-map-panel" ref={mapPanel} hidden={!mapVisible} className="min-h-0 min-w-0">
@@ -177,10 +221,7 @@ export function ResultScreen({
           {page?.node.type === "directory" && page.node.id !== data.root.id && (
             <button
               disabled={busy}
-              onClick={() => {
-                setSearchFolder({ id: page.node.id, name: page.node.name, path: page.path });
-                setMode("search");
-              }}
+              onClick={() => startSearch({ id: page.node.id, name: page.node.name, path: page.path })}
               className="text-xs text-accent-400 hover:underline"
             >Search this folder</button>
           )}

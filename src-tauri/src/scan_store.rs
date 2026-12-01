@@ -19,6 +19,13 @@ const CHART_SIZE: usize = 64;
 const MAX_QUERY_BYTES: usize = 1024 * 1024;
 type Key = (Reverse<u64>, Arc<str>, u32);
 
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum AppUsageSort {
+    ScannedSize,
+    PackageId,
+}
+
 #[derive(Clone, Copy, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum FileType {
@@ -545,7 +552,9 @@ impl Catalog {
         Ok(())
     }
 
-    pub fn app_usage_json(&self, generation: &str, revision: u32, skip: usize) -> Result<String, String> {
+    pub(super) fn app_usage_json(
+        &self, generation: &str, revision: u32, skip: usize, sort: AppUsageSort,
+    ) -> Result<String, String> {
         self.scope(generation, revision)?;
         let mut packages: BTreeMap<Arc<str>, (u64, usize)> = BTreeMap::new();
         let mut collect = |id, node: &Node| -> Result<(), String> {
@@ -572,19 +581,25 @@ impl Catalog {
         struct Usage<'a> {
             generation: &'a str, revision: u32, total_size: u64,
             attributed_size: u64, unattributed_size: u64, total_packages: usize,
-            errors: u64, skipped: u64, skip: usize, next_skip: Option<usize>,
+            errors: u64, skipped: u64, skip: usize, next_skip: Option<usize>, sort: AppUsageSort,
             packages: Vec<Package<'a>>,
         }
+        let mut packages: Vec<_> = packages.into_iter().collect();
+        if matches!(sort, AppUsageSort::ScannedSize) {
+            packages.sort_unstable_by(|(left_id, (left_size, _)), (right_id, (right_size, _))| {
+                right_size.cmp(left_size).then_with(|| left_id.cmp(right_id))
+            });
+        }
         let rows: Vec<_> = packages.iter().skip(skip).take(100)
-            .map(|(id, &(scanned_size, locations))| Package {
-                package_id: id.as_ref(), scanned_size, locations,
+            .map(|(id, (scanned_size, locations))| Package {
+                package_id: id.as_ref(), scanned_size: *scanned_size, locations: *locations,
             }).collect();
         let next = skip + rows.len();
         json(&Usage {
             generation: &self.generation, revision: self.revision,
             total_size: self.response.total_size, attributed_size, unattributed_size,
             total_packages: packages.len(), errors: self.response.errors,
-            skipped: self.response.skipped, skip,
+            skipped: self.response.skipped, skip, sort,
             next_skip: (next < packages.len()).then_some(next), packages: rows,
         })
     }
@@ -996,7 +1011,7 @@ mod tests {
             ]);
             response.errors = 1;
             let store = Catalog::new(response, "generation-a".into());
-            let usage = value(store.app_usage_json("generation-a", 0, 0));
+            let usage = value(store.app_usage_json("generation-a", 0, 0, AppUsageSort::PackageId));
             assert_eq!(usage["total_size"], 15);
             assert_eq!(usage["attributed_size"], 10);
             assert_eq!(usage["unattributed_size"], 5);
@@ -1023,7 +1038,7 @@ mod tests {
             let mut response = app_fixture(scan_root, &leaves);
             response.read_only = true;
             let store = Catalog::new(response, "generation-a".into());
-            let usage = value(store.app_usage_json("generation-a", 0, 0));
+            let usage = value(store.app_usage_json("generation-a", 0, 0, AppUsageSort::ScannedSize));
             assert_eq!(usage["attributed_size"], 12);
             assert_eq!(usage["unattributed_size"], 13);
             assert_eq!(usage["packages"][0]["locations"], 3);
@@ -1031,42 +1046,54 @@ mod tests {
         let store = Catalog::new(app_fixture("/data/user/0/com.example", &[
             ("files/photo", "file", 7, true),
         ]), "generation-a".into());
-        assert_eq!(value(store.app_usage_json("generation-a", 0, 0))["attributed_size"], 7);
+        assert_eq!(value(store.app_usage_json("generation-a", 0, 0, AppUsageSort::ScannedSize))["attributed_size"], 7);
         let store = Catalog::new(app_fixture("/unrelated", &[
             ("Android/data/com.example/file", "file", 7, true),
         ]), "generation-a".into());
-        assert_eq!(value(store.app_usage_json("generation-a", 0, 0))["attributed_size"], 0);
+        assert_eq!(value(store.app_usage_json("generation-a", 0, 0, AppUsageSort::ScannedSize))["attributed_size"], 0);
     }
 
     #[test]
     fn package_pages_are_complete_and_follow_deletion_revisions() {
-        let leaves: Vec<_> = (0..205).map(|id| (format!("com.app{id:03}/file"), "file", 1, true)).collect();
+        let leaves: Vec<_> = (0..204).map(|id| (format!("com.app{id:03}/file"), "file", 1, true))
+            .chain(std::iter::once(("com.app204/large-file".into(), "file", 3, true))).collect();
         let leaves: Vec<_> = leaves.iter().map(|(path, kind, size, counted)| (path.as_str(), *kind, *size, *counted)).collect();
         let store = Catalog::new(app_fixture("/sdcard/Android/data", &leaves), "generation-a".into());
-        let mut names = Vec::new();
-        let mut skip = 0;
-        loop {
-            let page = value(store.app_usage_json("generation-a", 0, skip));
-            let rows = page["packages"].as_array().unwrap();
-            assert!(rows.len() <= 100);
-            names.extend(rows.iter().map(|row| row["package_id"].as_str().unwrap().to_string()));
-            match page["next_skip"].as_u64() {
-                Some(next) => skip = next as usize,
-                None => break,
+        for (sort, order, ids) in [
+            (AppUsageSort::ScannedSize, "scanned_size", std::iter::once(204).chain(0..204).collect::<Vec<_>>()),
+            (AppUsageSort::PackageId, "package_id", (0..205).collect()),
+        ] {
+            let mut names = Vec::new();
+            let mut skip = 0;
+            loop {
+                let page = value(store.app_usage_json("generation-a", 0, skip, sort));
+                let rows = page["packages"].as_array().unwrap();
+                assert_eq!(page["sort"], order);
+                assert_eq!(page["attributed_size"], 207);
+                assert!(rows.len() <= 100);
+                names.extend(rows.iter().map(|row| row["package_id"].as_str().unwrap().to_string()));
+                match page["next_skip"].as_u64() {
+                    Some(next) => skip = next as usize,
+                    None => break,
+                }
             }
+            assert_eq!(names, ids.into_iter().map(|id| format!("com.app{id:03}")).collect::<Vec<_>>());
         }
-        assert_eq!(names, (0..205).map(|id| format!("com.app{id:03}")).collect::<Vec<_>>());
-        assert!(store.app_usage_json("generation-a", 0, 205).is_err());
-        assert!(store.app_usage_json("old", 0, 0).is_err());
-        let plan = store.prepare_delete("generation-a", 0, 1).unwrap();
+        let sort = AppUsageSort::ScannedSize;
+        assert!(store.app_usage_json("generation-a", 0, 205, sort).is_err());
+        assert!(store.app_usage_json("old", 0, 0, sort).is_err());
+        let large_file = store.response.nodes.iter().position(|node| node.name.as_ref() == "large-file").unwrap();
+        let plan = store.prepare_delete("generation-a", 0, large_file as u32).unwrap();
         let mut store = Some(store);
         finish_delete(&mut store, &plan, success()).unwrap();
         let store = store.unwrap();
-        assert!(store.app_usage_json("generation-a", 0, 0).is_err());
-        let page = value(store.app_usage_json("generation-a", 1, 0));
-        assert_eq!(page["total_packages"], 204);
+        assert!(store.app_usage_json("generation-a", 0, 0, sort).is_err());
+        let page = value(store.app_usage_json("generation-a", 1, 0, sort));
+        assert_eq!(page["total_packages"], 205);
         assert_eq!(page["attributed_size"], 204);
-        assert_eq!(page["packages"][0]["package_id"], "com.app001");
+        assert_eq!(page["packages"][0]["package_id"], "com.app000");
+        let last = value(store.app_usage_json("generation-a", 1, 200, sort));
+        assert_eq!(last["packages"][4], json!({"package_id":"com.app204", "scanned_size":0, "locations":1}));
     }
 
     #[test]

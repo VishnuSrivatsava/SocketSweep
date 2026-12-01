@@ -37,10 +37,13 @@ per-directory completeness, so the view always states that complete totals and
 missing or unreadable locations remain unknown. Private app storage outside
 the scan cannot be inferred from shared-storage folders.
 
-The response contains up to 100 package IDs per page, ordered by ID. Every
-query requires the current generation and revision. Deletions recompute from
-the live catalog and invalidate old pages. The summary provides no deletion
-targets.
+The view defaults to largest scanned totals first and uses package ID to break
+ties. Select **Package ID** to sort by ID. Either order applies to the full
+list before paging, and changing it returns to the first page.
+
+Each response contains up to 100 package IDs. Queries require the current
+generation, revision, and sort order. Deletions recompute from the live
+catalog and invalidate old pages. The summary provides no deletion targets.
 
 Validation covers shared-storage aliases, `/data` and `/` roots, a package
 folder scanned directly, unrelated paths, zero-byte/error cases, alias

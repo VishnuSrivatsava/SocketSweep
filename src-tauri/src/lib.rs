@@ -598,10 +598,10 @@ fn get_file_types(generation: String, revision: u32) -> Result<String, String> {
 }
 
 #[tauri::command(async)]
-fn get_app_usage(generation: String, revision: u32, skip: usize) -> Result<String, String> {
+fn get_app_usage(generation: String, revision: u32, skip: usize, sort: scan_store::AppUsageSort) -> Result<String, String> {
     let store = SCAN_STORE.lock().map_err(|_| "Scan state is unavailable")?;
     store.as_ref().ok_or("Scan is unavailable; rescan required")?
-        .app_usage_json(&generation, revision, skip)
+        .app_usage_json(&generation, revision, skip, sort)
 }
 
 #[tauri::command(async)]

@@ -31,6 +31,11 @@ browsing shows. Deleted subtrees are absent because their keys leave the
 catalog's parent indexes. Directory results offer **Show folder** on the
 directory itself; file results open the parent.
 
+After inspecting a folder, choose **Back to search results** to return to the
+same query, scope, page, and selection. If a deletion changes the scan, the
+query and scope are retained, paging returns to the first page, and selection
+is cleared.
+
 ## Pagination and scope
 
 - Pages hold at most 100 results in the live index's deterministic
@@ -47,6 +52,15 @@ directory itself; file results open the parent.
 - Deletion uses the existing node-ID confirmation flow with the same
   eligibility rules as browsing: disabled for read-only scans and for names
   containing line-protocol delimiters.
+
+## Selecting files
+
+Use the checkboxes beside counted files to select them. Press Space to toggle
+a focused checkbox. **Select this page** and **Deselect this page** apply to
+the files on the visible page. The selection count includes all pages of the
+current search. Choose **Clear selection** to start over. A different query, folder
+scope, or scan clears the selection. Deleting a file also clears it by
+advancing the current scan revision.
 
 ## Bounds and measurements
 

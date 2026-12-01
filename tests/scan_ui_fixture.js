@@ -174,18 +174,22 @@
       check(!unavailable, "Snapshot unavailable");
       check(args.generation === scope().generation && args.revision === revision, "Stale mock snapshot");
       if (command === "get_app_usage") {
+        check(["scanned_size", "package_id"].includes(args.sort), "Invalid package sort mode");
         if (failApps) { failApps = false; throw "Fixture package query failure"; }
         const stats = summary();
         const all = emptyScan ? [] : Array.from({ length: 205 }, (_, id) => ({
           package_id: `com.fixture${String(id).padStart(3, "0")}`,
-          scanned_size: id === 0 ? 0 : 1, locations: 1,
+          scanned_size: id === 204 ? (revision === 0 ? 9 : 0) : id === 0 ? 0 : 1, locations: 1,
         }));
+        if (args.sort === "scanned_size") all.sort((a, b) => b.scanned_size - a.scanned_size
+          || (a.package_id < b.package_id ? -1 : 1));
+        const attributed = all.reduce((total, row) => total + row.scanned_size, 0);
         const end = Math.min(args.skip + 100, all.length);
         const response = {
           ...scope(), total_size: stats.total_size, errors: stats.errors, skipped: stats.skipped,
-          total_packages: all.length, attributed_size: emptyScan ? 0 : 204,
-          unattributed_size: stats.total_size - (emptyScan ? 0 : 204),
-          skip: args.skip, next_skip: end < all.length ? end : null,
+          total_packages: all.length, attributed_size: attributed,
+          unattributed_size: stats.total_size - attributed,
+          skip: args.skip, next_skip: end < all.length ? end : null, sort: args.sort,
           packages: all.slice(args.skip, end),
         };
         if (invalidApps) { invalidApps = false; response.packages = null; }
@@ -222,7 +226,7 @@
       }
       if (command === "get_search_results") {
         const category = args.fileType;
-        check(typeof args.query === "string" && args.query.length <= 255
+        check(typeof args.query === "string" && new TextEncoder().encode(args.query).length <= 255
           && (category ? args.query === "" && args.folderId === null : args.query !== ""), "Invalid search filter");
         check(Number.isInteger(args.skip) && args.skip >= 0, "Invalid search skip");
         check(args.folderId === null || args.folderId === 1, "Unexpected search folder");
@@ -297,7 +301,7 @@
     const end = Date.now() + timeout;
     while (!predicate()) { if (Date.now() > end) throw Error(message); await pause(20); }
   };
-  const button = text => [...document.querySelectorAll("button")].find(item => item.textContent.trim() === text && !item.disabled);
+  const button = text => [...document.querySelectorAll("button:not([hidden] *)")].find(item => item.textContent.trim() === text && !item.disabled);
   const rows = () => [...document.querySelectorAll(".file-row")];
   const zoomFolder = () => [...rows().find(item => item.textContent.includes("large-folder")).querySelectorAll("button")]
     .find(item => item.textContent.trim() === "Zoom").click();
@@ -305,7 +309,7 @@
   const report = (passed, error) => {
     const output = document.createElement("pre");
     output.id = "scan-test-report";
-    output.textContent = JSON.stringify({ fixture: "scan-ui", passed, error, ipc_calls: calls.length, wide_paging: widePaging, expanded_tree: expandedTree, checks: passed ? ["offline fonts under CSP", "bounded collapsed discovery diagnostics", "discovery retry recovery", "setup alignment", "result fonts", "file label semantics", "usable file workspace", "keyboard storage map visibility", "collapsible diagnostics", "complete paging", "directory paging focus and retries", "expanded-tree row growth and keyboard focus", "first-scan comparison", "unchanged comparison after rescan", "deletion delta comparison", "cross-device comparison isolation", "bounded package-folder paging and coverage", "package query retries and stale replies", "bounded file-type totals", "file-type retry and malformed response", "file-type generation and deletion revision", "file-type coverage and empty scan", "file-type drilldown paging, keyboard and revision", "bounded largest files", "late largest response", "largest query retry", "malformed largest response recovery", "largest ID-only deletion", "largest read-only guards", "largest folder navigation without rescanning", "bounded search results", "late search response", "search retry and malformed response", "search ID-only deletion", "read-only search deletion disabled", "late zoom", "Other tile", "stale confirmation", "exact confirmation whitespace", "reachable long-path confirmation", "native modal keyboard focus and cancellation", "ID-only deletion", "revision refresh", "partial failure", "read-only", "acknowledged shutdown", "unconfirmed shutdown", "reconnect", "stop action ordering", "duplicate rescan guard", "rescan failure recovery", "rescan cancellation recovery", "toast dismissal integration", "bounded diagnostic integration"] : undefined });
+    output.textContent = JSON.stringify({ fixture: "scan-ui", passed, error, ipc_calls: calls.length, wide_paging: widePaging, expanded_tree: expandedTree, checks: passed ? ["offline fonts under CSP", "bounded collapsed discovery diagnostics", "discovery retry recovery", "setup alignment", "result fonts", "file label semantics", "usable file workspace", "keyboard storage map visibility", "collapsible diagnostics", "complete paging", "directory paging focus and retries", "expanded-tree row growth and keyboard focus", "first-scan comparison", "unchanged comparison after rescan", "deletion delta comparison", "cross-device comparison isolation", "bounded package-folder paging and coverage", "analysis paging keyboard focus", "package query retries and stale replies", "bounded file-type totals", "file-type retry and malformed response", "file-type generation and deletion revision", "file-type coverage and empty scan", "file-type drilldown paging, keyboard and revision", "bounded largest files", "late largest response", "largest query retry", "malformed largest response recovery", "largest ID-only deletion", "largest read-only guards", "largest folder navigation without rescanning", "bounded search results", "scoped search selection", "search page selection", "late search response", "search retry and malformed response", "search ID-only deletion", "read-only search deletion disabled", "late zoom", "Other tile", "stale confirmation", "exact confirmation whitespace", "reachable long-path confirmation", "native modal keyboard focus and cancellation", "ID-only deletion", "revision refresh", "partial failure", "read-only", "acknowledged shutdown", "unconfirmed shutdown", "reconnect", "stop action ordering", "duplicate rescan guard", "rescan failure recovery", "rescan cancellation recovery", "toast dismissal integration", "bounded diagnostic integration"] : undefined });
     document.body.append(output);
     void fetch("/report", { method: "POST", body: output.textContent }).then(() => {
       if (passed) location.replace("/tests/toast_lifecycle_fixture.html");
@@ -446,6 +450,8 @@
     fileViewport.scrollTop = 0;
     const appsPanel = () => document.querySelector('section[aria-label="Package-folder usage"]');
     const appRows = () => [...document.querySelectorAll(".app-usage-row")];
+    const appId = (row = 0) => appRows()[row]?.querySelector("th")?.textContent;
+    const appQuery = () => calls.filter(call => call.command === "get_app_usage").at(-1).args;
     holdApps = true;
     button("Package folders").click();
     await waitFor(() => resolveApps, "Pending package query missing");
@@ -460,13 +466,54 @@
     check(document.documentElement.scrollWidth <= innerWidth, "Package view overflowed horizontally");
     check(appsPanel().textContent.includes("Full app totals remain unknown") && appsPanel().textContent.includes("Missing and unreadable"),
       "Package coverage was presented as complete");
+    const appTotals = appsPanel().querySelector('[role="status"]').textContent;
+    check(appId() === "com.fixture204" && appId(1) === "com.fixture001" && appId(2) === "com.fixture002"
+      && appQuery().sort === "scanned_size" && appsPanel().querySelector('th[aria-sort="descending"]'),
+    "Package size default missed a large package or sorted ties incorrectly");
+    button("Next").click();
+    await waitFor(() => appId() === "com.fixture100", "Second size-sorted package page missing");
+    holdApps = true;
+    resolveApps = undefined;
+    button("Next").click();
+    await waitFor(() => resolveApps && appQuery().skip === 200, "Pending size-sorted page missing");
+    const sortSelect = appsPanel().querySelector("select");
+    sortSelect.value = "package_id";
+    sortSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    await waitFor(() => appId() === "com.fixture000", "Switching package sort did not show the first page by ID");
+    resolveApps();
+    await pause(30);
+    check(appQuery().sort === "package_id" && appQuery().skip === 0 && appId() === "com.fixture000"
+      && appsPanel().querySelector('th[aria-sort="ascending"]')
+      && appsPanel().querySelector('[role="status"]').textContent === appTotals,
+    "Changing package sort kept an old page, order, or altered totals");
     check(appRows()[0].textContent.includes("0.0 B") || appRows()[0].textContent.includes("0 B"), "Zero scanned bytes were lost");
-    button("Next").click();
+    holdApps = true;
+    resolveApps = undefined;
+    button("Next").focus();
+    await pressKey("Enter");
+    await waitFor(() => resolveApps && appRows().length === 0, "Package page did not enter its loading state");
+    resolveApps();
     await waitFor(() => appRows()[0]?.textContent.includes("com.fixture100"), "Second package page missing");
-    button("Next").click();
-    await waitFor(() => appRows().length === 5, "Last package page missing");
-    button("Previous").click();
+    check(document.activeElement === button("Next"), "Next package page lost keyboard focus");
+    failApps = true;
+    await pressKey("Enter");
+    await waitFor(() => button("Retry") && document.activeElement === button("Retry"), "Failed package page did not focus Retry");
+    await pressKey("Enter");
+    await waitFor(() => appRows().length === 5, "Last package page missing after retry");
+    check(document.activeElement === button("Previous"), "Last package page did not focus Previous");
+    await pressKey("Enter");
     await waitFor(() => appRows()[0]?.textContent.includes("com.fixture100"), "Previous package page missing");
+    check(document.activeElement === button("Previous"), "Previous package page lost keyboard focus");
+    holdApps = true;
+    resolveApps = undefined;
+    button("Next").focus();
+    await pressKey("Enter");
+    await waitFor(() => resolveApps, "Pending last package page missing");
+    const packageTab = button("Package folders");
+    packageTab.focus();
+    resolveApps();
+    await waitFor(() => appRows().length === 5, "Pending last package page did not load");
+    check(document.activeElement === packageTab, "Loaded package page stole focus from the tab");
     check(!appsPanel().querySelector('[aria-label^="Delete "]'), "Package summary exposed a deletion target");
     for (const failure of ["error", "malformed"]) {
       button("Storage map").click();
@@ -670,15 +717,31 @@
 
     // Search: bounded pages, a superseded held response, retry, malformed
     // recovery, and ID-only deletion. No rescan is ever allowed here.
-    const searchRows = () => [...document.querySelectorAll(".search-result-row")];
-    const searchFor = text => {
-      const input = document.querySelector("#search-input");
+    const searchRows = () => [...document.querySelectorAll(".search-result-row:not([hidden] *)")];
+    const searchCheckbox = (row = searchRows()[0]) => row?.querySelector('input[type="checkbox"]');
+    const selectionCount = () => document.querySelector("#search-selection-count:not([hidden] *)")?.textContent ?? "";
+    const searchField = () => document.querySelector("#search-input:not([hidden] *)");
+    const searchSubmit = () => document.querySelector("#search-submit");
+    const setSearchText = (text, inputType = "insertText") => {
+      const input = searchField();
       const set = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
       set.call(input, text);
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-      document.querySelector("#search-submit").click();
+      input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType, data: text }));
     };
-    const searchNext = () => [...document.querySelectorAll("button")].find(item => item.textContent.trim() === "Next" && !item.disabled);
+    const searchFor = text => {
+      setSearchText(text);
+      searchSubmit().click();
+    };
+    const searchNext = () => button("Next");
+    const searchBackButton = () => button("Back to search results");
+    const showResultFolder = async row => {
+      const opener = row.querySelector("[data-search-result]");
+      opener.focus();
+      await pressKey("Enter");
+      await waitFor(() => searchBackButton() && rows().length > 0 && !searchField(), "Search result did not open the storage map");
+      check(document.activeElement === searchBackButton(), "Inspecting a search result did not focus the return button");
+      return opener;
+    };
     zoomFolder();
     await waitFor(() => button("Search this folder"), "Folder search entry point missing");
     button("Search this folder").click();
@@ -686,15 +749,73 @@
     searchFor("nested");
     await waitFor(() => searchRows().length === 37, "First folder search page missing");
     check(calls.filter(call => call.command === "get_search_results").at(-1).args.folderId === 1, "Search lost the folder ID");
+    searchNext().focus();
+    await pressKey("Tab");
+    check(document.activeElement === searchCheckbox(), "First search checkbox is missing from the tab order");
+    await pressKey("Space");
+    check(searchCheckbox().checked && selectionCount() === "1 file selected", "Space did not select a search result");
+    check(searchField().getAttribute("aria-label") === "Search file and folder names", "Search field has no persistent name");
     holdSearch = true;
     searchNext().click();
+    await waitFor(() => resolveSearch, "Folder page to clear did not start");
+    setSearchText("", "deleteContentBackward");
+    button("Clear search").focus();
+    await pressKey("Enter");
+    await waitFor(() => !selectionCount() && document.activeElement === searchField(), "Clear search did not reset selection and focus");
+    resolveSearch();
+    resolveSearch = undefined;
+    await pause(30);
+    check(searchField().value === "" && searchRows().length === 0 && !searchNext() && !button("Clear search")
+      && button("Search entire scan"), "Cleared search restored a stale page or changed scope");
+
+    const searchCalls = () => calls.filter(call => call.command === "get_search_results");
+    const queriesBeforePaste = searchCalls().length;
+    const atLimit = " " + "\u00e9".repeat(126) + "x ";
+    setSearchText(atLimit + " ", "insertFromPaste");
+    check(searchSubmit().disabled && searchField().getAttribute("aria-invalid") === "true"
+      && document.getElementById(searchField().getAttribute("aria-describedby"))?.textContent.includes("255 UTF-8 bytes"),
+    "Oversized multibyte paste was not described or blocked");
+    await pressKey("Enter");
+    check(searchCalls().length === queriesBeforePaste, "Oversized search reached IPC");
+    setSearchText(atLimit, "insertFromPaste");
+    check(!searchSubmit().disabled && searchField().getAttribute("aria-invalid") === "false", "255-byte multibyte search was blocked");
+    await pressKey("Enter");
+    await waitFor(() => searchCalls().length === queriesBeforePaste + 1, "255-byte search did not reach IPC");
+    check(searchCalls().at(-1).args.query === atLimit && searchCalls().at(-1).args.folderId === 1
+      && searchCalls().at(-1).args.skip === 0, "Search altered whitespace, scope, or offset after clearing");
+    searchFor("nested");
+    await waitFor(() => searchRows().length === 37, "Cleared query could not be entered again");
+    check(!searchCheckbox().checked && !selectionCount(), "Cleared query restored its selection");
+    searchCheckbox().click();
+    searchNext().click();
+    await waitFor(() => searchRows()[0]?.textContent.includes("nested-37"), "Second folder-scoped page missing before inspecting");
+    searchCheckbox().click();
+    const folderSearchCalls = searchCalls().length;
+    const folderOpener = await showResultFolder(searchRows()[0]);
+    check(rows()[0].textContent.includes("large-folder"), "Folder-scoped result opened a different folder");
+    await pressKey("Enter");
+    await waitFor(() => document.activeElement === folderOpener, "Returning to folder-scoped search did not focus the original result");
+    check(searchField().value === "nested" && button("Search entire scan") && searchCheckbox().checked
+      && selectionCount() === "2 files selected" && searchRows()[0].textContent.includes("nested-37")
+      && searchCalls().length === folderSearchCalls, "Returning from a folder lost the scoped page or selection");
+    button("Previous").click();
+    await waitFor(() => searchRows()[0]?.textContent.includes("nested-0"), "Returning from a folder lost the previous page");
+    check(searchCheckbox().checked, "Returning from a folder lost an earlier page's selection");
+
+    holdSearch = true;
+    searchNext().focus();
+    await pressKey("Enter");
     await waitFor(() => typeof resolveSearch === "function", "Second folder page did not start");
-    button("Search entire scan").click();
+    const entireScanButton = button("Search entire scan");
+    entireScanButton.focus();
+    entireScanButton.click();
     await waitFor(() => searchRows()[0]?.textContent.includes("nested-0"), "Scope switch retained the page offset");
     resolveSearch();
     resolveSearch = undefined;
     await pause(30);
     check(searchRows()[0]?.textContent.includes("nested-0"), "Late folder page replaced whole-scan results");
+    check(document.activeElement === entireScanButton, "Late folder page took focus from the scope control");
+    check(!searchCheckbox().checked && !selectionCount(), "Folder selection leaked into the whole scan");
     searchFor("file");
     await waitFor(() => searchRows().length === 100, "Whole-scan results missing");
     button("Search this folder").click();
@@ -705,6 +826,15 @@
     await waitFor(() => rows().length === 129, "Root entries did not settle after folder search");
     button("Search").click();
     await waitFor(() => document.querySelector("#search-input"), "Search controls missing");
+    searchFor("large-folder");
+    await waitFor(() => searchRows().length === 1, "Folder-only search result missing");
+    check(!searchCheckbox() && !button("Select this page"), "Folder-only results offered file selection");
+    searchFor("l");
+    await waitFor(() => searchRows().length === 100 && searchRows()[0]?.textContent.includes("large-folder"), "Mixed search page missing");
+    button("Select this page").click();
+    await waitFor(() => button("Deselect this page"), "Select this page did not finish updating the mixed page");
+    check(!searchCheckbox() && searchRows().slice(1).every(row => searchCheckbox(row)?.checked)
+      && selectionCount() === "99 files selected", "Page selection included a folder or missed a file");
     // The first response is held; an empty superseding query must win and
     // the held response must never replace it.
     holdSearch = true;
@@ -723,13 +853,42 @@
     searchFor("nested");
     await waitFor(() => searchRows().length === 37, "Byte-bounded search page missing");
     const nestedCount = searchRows().length;
+    searchCheckbox().click();
     const firstNestedNames = searchRows().map(row => row.textContent);
-    searchNext().click();
+    failSearch = true;
+    searchNext().focus();
+    await pressKey("Enter");
+    await waitFor(() => button("Retry") && document.activeElement === button("Retry"), "Failed search page did not focus Retry");
+    await pressKey("Enter");
     await waitFor(() => searchRows()[0]?.textContent.includes("nested-37"), "Short-page continuation skipped matches");
+    check(document.activeElement === searchNext(), "Retried search page did not restore paging focus");
     check(calls.filter(call => call.command === "get_search_results").at(-1).args.skip === 37, "Short-page continuation used a fixed offset");
-    button("Previous").click();
+    check(!searchCheckbox().checked && selectionCount() === "1 file selected", "Paging lost or applied selection to the wrong row");
+    searchCheckbox().click();
+    const selectPage = button("Select this page");
+    selectPage.focus();
+    await pressKey("Enter");
+    await waitFor(() => button("Deselect this page") === selectPage, "Keyboard page selection did not finish updating");
+    check(document.activeElement === selectPage
+      && searchRows().every(row => searchCheckbox(row)?.checked) && selectionCount() === "38 files selected",
+    "Keyboard page selection did not handle the short page or preserve the earlier selection");
+    await pressKey("Enter");
+    await waitFor(() => button("Select this page") === selectPage, "Keyboard page deselection did not finish updating");
+    check(document.activeElement === selectPage && searchRows().every(row => !searchCheckbox(row)?.checked)
+      && selectionCount() === "1 file selected", "Deselecting the page changed the selection on another page");
+    searchCheckbox().click();
+    check(selectionCount() === "2 files selected", "Selection count did not include both pages");
+    button("Previous").focus();
+    await pressKey("Enter");
     await waitFor(() => searchRows()[0]?.textContent.includes("nested-0"), "Short-page Previous failed");
+    check(document.activeElement === searchNext(), "First search page did not focus Next");
     check(JSON.stringify(searchRows().map(row => row.textContent)) === JSON.stringify(firstNestedNames), "Previous changed short-page boundaries");
+    check(searchCheckbox().checked && selectionCount() === "2 files selected", "Previous lost cross-page selection");
+    button("Clear selection").focus();
+    await pressKey("Enter");
+    check(!searchCheckbox().checked && !selectionCount() && document.activeElement.id === "search-input",
+      "Keyboard clearing did not reset selection and restore focus");
+    searchCheckbox().click();
     searchFor("zzz-no-match");
     await waitFor(() => document.body.textContent.includes("No matching names"), "Empty search state missing");
     failSearch = true;
@@ -743,6 +902,7 @@
     check(searchRows().length === 0, "Malformed search response retained rows");
     button("Retry").click();
     await waitFor(() => searchRows().length === nestedCount, "Malformed search response did not recover");
+    check(!searchCheckbox().checked && !selectionCount(), "Returning to an old query restored its selection");
     searchFor("zzz-no-match");
     await waitFor(() => document.body.textContent.includes("No matching names"), "Pre-delete empty state missing");
     searchFor("file");
@@ -754,6 +914,17 @@
     // disappears on the revision refresh.
     const target = searchRows().find(row => !row.textContent.includes("/large-folder/")
       && !row.textContent.includes(" file-0 ") && !row.textContent.includes(" file-1 "));
+    searchCheckbox(target).click();
+    check(selectionCount() === "1 file selected", "Search target could not be selected before deletion");
+    const wholeSearchCalls = searchCalls().length;
+    const wholeOpener = await showResultFolder(target);
+    check(rows()[0].textContent.includes("fixture"), "Whole-scan result opened a different folder");
+    button("Search").focus();
+    await pressKey("Enter");
+    await waitFor(() => document.activeElement === wholeOpener, "Returning via Search did not focus the original result");
+    check(searchField().value === "file" && searchRows()[0].textContent.includes(" file-100 ")
+      && searchCheckbox(target).checked && selectionCount() === "1 file selected"
+      && searchCalls().length === wholeSearchCalls, "Returning from a whole-scan result lost its page or selection");
     const targetLabel = target.querySelector('[aria-label^="Delete "]').getAttribute("aria-label");
     const deletesBeforeSearch = calls.filter(call => call.command === "delete_item").length;
     const trigger = target.querySelector('[aria-label^="Delete "]');
@@ -797,6 +968,7 @@
     await waitFor(() => searchRows()[0]?.textContent.includes(" file-0 "), "Deletion did not restart search pagination");
     check(calls.filter(call => call.command === "get_search_results").at(-1).args.skip === 0, "Revision refresh retained the old offset");
     check(!button("Previous"), "Previous remained enabled after revision reset");
+    check(!searchCheckbox().checked && !selectionCount(), "Selection survived a deletion revision");
     check(calls.filter(call => call.command === "delete_item").length === deletesBeforeSearch + 1, "Search deletion count wrong");
     check(calls.filter(item => item.command === "run_scan").length === scanCount + 1, "Search browsing rescanned the phone");
     button("Storage map").click();
@@ -905,7 +1077,8 @@
       "File-type drilldown sent the wrong first-page filter");
     holdSearch = true;
     resolveSearch = undefined;
-    button("Next").click();
+    button("Next").focus();
+    await pressKey("Enter");
     await waitFor(() => resolveSearch && categoryQuery().skip === 37, "File-type continuation skipped the short first page");
     button("Clear filter").focus();
     await pressKey("Enter");
@@ -918,12 +1091,18 @@
     await pause(30);
     check(searchRows().length === 0 && categoryQuery().fileType === "images" && categoryQuery().skip === 0,
       "A late category page crossed filters");
+    check(document.activeElement === button("Clear filter"), "A late category page took focus from the new filter");
     button("Clear filter").click();
     await waitFor(typesReady, "File-type summary did not return");
     typeButton("no_extension").click();
     await waitFor(() => searchRows().length === 37 && categoryQuery().skip === 0, "Reopened category retained an old offset");
-    button("Next").click();
+    failSearch = true;
+    button("Next").focus();
+    await pressKey("Enter");
+    await waitFor(() => button("Retry") && document.activeElement === button("Retry"), "Failed category page did not focus Retry");
+    await pressKey("Enter");
     await waitFor(() => searchRows()[0]?.textContent.includes(" file-38 ") && categoryQuery().skip === 37, "Second category page lost its first match");
+    check(document.activeElement === button("Next"), "Retried category page did not restore paging focus");
     const revisionBeforeCategoryDelete = revision;
     filteredPanel().querySelector('[aria-label="Delete  file-38 "]').click();
     await waitFor(() => button("NUKE IT"), "Category file did not open the existing confirmation");
@@ -938,8 +1117,8 @@
     checkTypes(734);
     button("Package folders").click();
     await waitFor(() => appRows().length === 100, "Package view missing after deletion");
-    check(calls.filter(call => call.command === "get_app_usage").at(-1).args.revision === revision,
-      "Package query used a stale deletion revision");
+    check(appQuery().revision === revision && appId() === "com.fixture001",
+      "Package query used a stale revision or ordering after deletion");
     button("Largest files").click();
     await waitFor(() => largestRows().length === 25, "Largest files missing after type refresh");
     const nested = largestRows().find(row => row.textContent.includes("/large-folder/"));
@@ -1059,9 +1238,36 @@
     check(toast, "No toast for dismissal integration");
     toast.click();
     await waitFor(() => !toast.isConnected, "App did not remove the dismissed toast");
+
+    button("Search").click();
+    await waitFor(searchField, "Search unavailable before testing a deletion while browsing");
+    searchFor("file");
+    await waitFor(() => searchNext(), "Search paging unavailable before testing a deletion while browsing");
+    searchNext().click();
+    await waitFor(() => searchRows()[0]?.textContent.includes(" file-100 "), "Second search page missing before map deletion");
+    searchCheckbox().click();
+    const searchesBeforeMapDelete = searchCalls().length;
+    await showResultFolder(searchRows()[0]);
+    const mapDelete = document.querySelector('section[aria-label="Files and folders"] [aria-label="Delete  file-0 "]');
+    check(mapDelete, "Map deletion target missing");
+    mapDelete.click();
+    await waitFor(() => button("NUKE IT"), "Map deletion confirmation missing");
+    const beforeMapDelete = revision;
+    button("NUKE IT").click();
+    await waitFor(() => revision === beforeMapDelete + 1 && !document.querySelector("dialog") && searchBackButton(),
+      "Map deletion did not finish");
+    check(searchCalls().length === searchesBeforeMapDelete, "A hidden search fetched results during map deletion");
+    searchBackButton().focus();
+    await pressKey("Enter");
+    await waitFor(() => searchRows()[0]?.textContent.includes(" file-1 "), "Returning after a deletion did not refresh search page one");
+    check(searchField().value === "file" && !selectionCount() && !button("Previous") && searchCalls().at(-1).args.skip === 0
+      && searchCalls().at(-1).args.revision === revision && document.activeElement === searchField(),
+    "Returning after a deletion retained a stale selection, page, or focus");
+    await showResultFolder(searchRows()[0]);
     emptyScan = true;
     document.querySelector("#btn-rescan").click();
     await waitFor(() => rows().length === 1, "Empty scan missing");
+    check(!searchBackButton() && !searchField(), "A fresh scan kept the prior search");
     button("File types").click();
     await waitFor(typesReady, "Empty file-type summary missing");
     checkTypes(0);

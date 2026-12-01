@@ -11,6 +11,9 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{sync_channel, Receiver};
 use std::time::{Duration, Instant};
 
+#[cfg(test)]
+mod emulator_smoke;
+
 const START_TIMEOUT: Duration = Duration::from_secs(45);
 const CLEANUP_TIMEOUT: Duration = Duration::from_secs(5);
 // All bundled ABI builds use the API-31 NDK target in engine/build_daemon.py.
