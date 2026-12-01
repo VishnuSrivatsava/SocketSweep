@@ -228,6 +228,16 @@ jobs:
       - name: Build Tauri app
         run: npm run tauri -- build --verbose ${{ matrix.build_args }}
 
+      - name: Verify macOS bundle identity
+        if: runner.os == 'macOS'
+        run: |
+          contents=src-tauri/target/universal-apple-darwin/release/bundle/macos/SocketSweep.app/Contents
+          plist="$contents/Info.plist"
+          test "$(plutil -extract CFBundleExecutable raw -o - "$plist")" = SocketSweep
+          test "$(plutil -extract CFBundleDisplayName raw -o - "$plist")" = SocketSweep
+          test -x "$contents/MacOS/SocketSweep"
+          test -n "$(plutil -extract NSLocalNetworkUsageDescription raw -o - "$plist")"
+
       - name: Test Rust bridge
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib
 
