@@ -1,3 +1,7 @@
 {
-  "mainBinaryName": "SocketSweep"
+  "bundle": {
+    "macOS": {
+      "minimumSystemVersion": "11.0"
+    }
+  }
 }

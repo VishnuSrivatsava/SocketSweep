@@ -71,14 +71,14 @@ Measure ADB and MTP file copy throughput separately using the [transfer benchmar
 | Platform | Download |
 |----------|----------|
 | 🪟 **Windows** (x64 & ARM64) | [Installer (.exe)](https://github.com/VishnuSrivatsava/SocketSweep/releases/latest) · [Enterprise (.msi)](https://github.com/VishnuSrivatsava/SocketSweep/releases/latest) |
-| 🍎 **macOS** (Apple Silicon & Intel) | [Disk Image (.dmg)](https://github.com/VishnuSrivatsava/SocketSweep/releases/latest) |
+| 🍎 **macOS 11+** (Apple Silicon & Intel) | [Disk Image (.dmg)](https://github.com/VishnuSrivatsava/SocketSweep/releases/latest) |
 | 🐧 **Linux** | [AppImage](https://github.com/VishnuSrivatsava/SocketSweep/releases/latest) · [.deb](https://github.com/VishnuSrivatsava/SocketSweep/releases/latest) |
 
 > **AppImage updates:** Starting with v1.2.0, AppImages include update information and a matching `.zsync` release asset for delta updates with [AppImageUpdate](https://github.com/AppImageCommunity/AppImageUpdate). Updates follow the latest published stable release. Existing v1.1.1 downloads need one manual upgrade to an AppImage with this metadata.
 
 > **Arch Linux (x86_64):** Use the **Linux AppImage** linked above. Make the downloaded AppImage executable, then open it ([AppImage instructions](https://docs.appimage.org/introduction/quickstart.html)). The `.deb` download is for Debian/Ubuntu; `pacman` requires an Arch package.
 
-> **macOS note:** Drag SocketSweep to **Applications** and open it. If Gatekeeper says the ad-hoc-signed app is damaged, verify your official DMG against `SHA256SUMS` before running this command, then reopen SocketSweep:
+> **macOS note:** On macOS 11 or 12, install Safari 16.4 or newer through Software Update to update the system WebKit. Drag SocketSweep to **Applications** and open it. If Gatekeeper says the ad-hoc-signed app is damaged, verify your official DMG against `SHA256SUMS` before running this command, then reopen SocketSweep:
 > ```bash
 > xattr -cr /Applications/SocketSweep.app
 > ```
