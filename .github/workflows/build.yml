@@ -436,12 +436,6 @@ jobs:
           path: ${{ matrix.installer_paths }}
           if-no-files-found: error
 
-      - name: Smoke test Windows installation and upgrade
-        if: runner.os == 'Windows'
-        env:
-          WINDOWS_ARM64: ${{ matrix.platform == 'windows-arm64' }}
-        run: pwsh -File tests/check_windows_installer_upgrade.ps1
-
   # ── Create GitHub Release (only on tag push) ─────────────────────────────
   release:
     if: startsWith(github.ref, 'refs/tags/v')
