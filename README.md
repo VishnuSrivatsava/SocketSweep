@@ -88,21 +88,21 @@ Measure ADB and MTP file copy throughput separately using the [transfer benchmar
 ### 2. Enable USB Debugging on your phone
 SocketSweep requires **Android 12 (API 31) or newer**.
 
-Go to **Settings → About Phone → tap "Build Number" 7 times** to unlock Developer Options. Then go to **Settings → Developer Options → enable "USB Debugging"**. If your device still doesn't show up afterwards, see [Device Not Listed or Won't Connect](#device-not-listed-or-wont-connect).
+In **Settings → About phone**, tap **Build number** seven times to unlock Developer options. On Samsung Galaxy phones, **Build number** is under **About phone → Software information**. Open **Developer options** and turn on **USB debugging**. If USB debugging is greyed out on a Galaxy, check [Samsung Auto Blocker](#samsung-auto-blocker).
 
 ### 3. Plug in and scan
-1. Connect your phone via USB cable
-2. Open SocketSweep
-3. Choose your phone under **Android device**. Click **Refresh** if it is not listed.
-4. Click **Connect Device** — the app pushes the daemon and starts scanning automatically. Use **Rescan** to scan again.
+1. Unlock your phone and connect it with a USB cable that supports data.
+2. Open SocketSweep. If your phone asks **Allow USB debugging?**, approve the prompt for your computer.
+3. Choose your phone under **Android device**. Click **Refresh** after approving the prompt or if the device is missing.
+4. Click **Connect Device** to start the scan automatically. Use **Rescan** to scan again.
 5. Click on any block in the treemap to drill down. Found something huge you don't need? Delete it right from the app.
 
 That's it. No apps to install on your phone, no Wi-Fi setup, no root required.
 
-In development builds, **File types** shows counts and bytes by filename extension
-from the completed scan. See [classification rules and coverage](docs/file-types.md).
+**File types** shows file counts and bytes by category from the completed scan.
+See [classification rules and coverage](docs/file-types.md).
 
-In development builds, **Search** finds entry names across the completed scan
+**Search** finds entry names across the completed scan
 with bounded, fully paginated results. See [matching rules and bounds](docs/search.md).
 
 The Package folders view groups scanned app-related folders by package ID.
@@ -114,7 +114,7 @@ folder and access mode; failed or cancelled scans never become baselines. See
 [successful-scan history](docs/scan-history.md) for the storage location,
 durability and comparison rules.
 
-In a source build, choose the device in setup before connecting when multiple
+Choose the device in setup before connecting when multiple
 devices are ready. Refresh after plugging in or authorizing a phone. A selected
 device that disappears stays selected and blocks connection; another phone is
 never substituted automatically. See [device selection](docs/device-selection.md)
@@ -387,7 +387,7 @@ adb shell appops set com.android.shell MANAGE_EXTERNAL_STORAGE allow
 If scanning still shows nothing, check if your OEM requires extra toggles (e.g., Xiaomi needs "USB Debugging (Security settings)" enabled).
 
 ### Samsung Auto Blocker
-If you're on a Samsung device and USB Debugging is greyed out, you probably have **Auto Blocker** enabled. Go to **Settings → Security → Auto Blocker** and turn it off. Auto Blocker disables USB Debugging entirely, so no ADB-based tool (including SocketSweep) will work with it on. It's off by default — you'd only have this issue if you manually turned it on.
+If **USB debugging** is greyed out on a Samsung Galaxy, check **Settings → Security and privacy → Auto Blocker**. Samsung enables Auto Blocker by default on Galaxy devices released with One UI 6.1.1. The feature can block the USB commands SocketSweep needs. If you choose to turn it off for a scan, re-enable it afterward. [Samsung’s Auto Blocker guide](https://www.samsung.com/us/support/answer/ANS10003636/)
 
 ### AppImage Fails to Launch on Arch Linux (Wayland)
 If the AppImage crashes or fails to start on Arch Linux under a Wayland session, launch it with the Wayland client library preloaded:
@@ -407,12 +407,12 @@ The device picker reports each state directly — match it here:
 | `unauthorized` | Approve the "Allow USB debugging?" prompt on the phone (check "Always allow" to skip it next time), then refresh. |
 | `offline` | Reconnect the cable or try another USB port, then refresh. |
 | `no permissions` (Linux) | Install your distro's ADB udev rules (e.g., `android-sdk-udev-rules`), replug, and refresh. |
-| Phone missing entirely | Vendor quirks below — some vendors hide or disable USB debugging without telling you. |
+| Phone missing entirely | Check that the cable supports data and USB debugging is enabled. See the platform checks below. |
 
-Vendor quirks that hide USB debugging entirely:
+Additional checks:
 
 - **Xiaomi / MIUI**: enable "USB debugging (security settings)" in addition to regular USB debugging — without it, devices may connect but scans come back empty (see "0 Files" above).
-- **Samsung**: **Auto Blocker** disables USB debugging after updates or reboots — see "Samsung Auto Blocker" above.
+- **Samsung**: Check [Auto Blocker](#samsung-auto-blocker) if USB debugging is unavailable.
 - **Windows hosts**: install the Google USB driver or your OEM's ADB driver in Device Manager if the phone never enumerates.
 
 ---
