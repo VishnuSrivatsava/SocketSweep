@@ -17,8 +17,16 @@ $hashes = @{
 }
 
 function Invoke-Installer($exe, $arguments) {
+    $log = $null
+    if ($exe -eq $msiexec) {
+        $log = Join-Path $env:RUNNER_TEMP "SocketSweep-msi-$([guid]::NewGuid()).log"
+        $arguments += " /l*v `"$log`""
+    }
     $process = Start-Process -FilePath $exe -ArgumentList $arguments -Wait -PassThru
     if ($process.ExitCode -notin 0, 3010) {
+        if ($log -and (Test-Path -LiteralPath $log)) {
+            Select-String -Path $log -Pattern 'Return value 3' -Context 10, 2 | Write-Host
+        }
         throw "${exe}: exit code $($process.ExitCode)"
     }
 }
@@ -41,6 +49,10 @@ foreach ($format in 'nsis', 'msi') {
     }
     if (!(Test-Path -LiteralPath $executable -PathType Leaf)) {
         throw "Clean installation is missing $executable"
+    }
+    & (Join-Path $folder 'bin/adb.exe') version
+    if ($LASTEXITCODE -ne 0) {
+        throw "The installed ADB sidecar failed to start"
     }
     $app = Start-Process -FilePath $executable -PassThru
     try {
@@ -70,7 +82,7 @@ foreach ($format in 'nsis', 'msi') {
         throw "Clean uninstall left $executable behind"
     }
 
-    Write-Host "Upgrade from $baselineVersion: $arch $format"
+    Write-Host "Upgrade from ${baselineVersion}: $arch $format"
     $url = "https://github.com/VishnuSrivatsava/SocketSweep/releases/download/v$baselineVersion/$name"
     curl.exe --fail --silent --show-error --location --retry 2 --output $baseline $url
     if ($LASTEXITCODE -ne 0 -or (Get-FileHash $baseline).Hash -ne $hashes[$suffix]) {
