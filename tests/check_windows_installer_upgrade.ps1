@@ -9,6 +9,7 @@ $bundle = if ($arch -eq 'arm64') {
 }
 $msiexec = Join-Path $env:SystemRoot 'System32/msiexec.exe'
 $shell = New-Object -ComObject WScript.Shell
+$installRegistryKey = 'HKCU:\Software\mathcuber\SocketSweep'
 $hashes = @{
     'arm64-setup.exe' = 'd2f9d12c1744f1c9987e17cd651bfec8788cbf1bcac81772e45bfaf5ebac1f4c'
     'arm64_en-US.msi' = '83558eb73c426f2e4b22a5823e0c056d11fe863692cb1a83cd326b93fee48fce'
@@ -115,6 +116,9 @@ foreach ($format in 'nsis', 'msi') {
     }
     if ($format -eq 'nsis') {
         Invoke-Installer $uninstaller '/S'
+        # NSIS retains the installation location after uninstall. The MSI
+        # reads it on launch, so reset it before the clean MSI test.
+        Remove-Item -LiteralPath $installRegistryKey -Recurse
     } else {
         Invoke-Installer $msiexec "/x `"$candidate`" /qn /norestart"
     }

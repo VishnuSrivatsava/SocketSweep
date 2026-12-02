@@ -227,12 +227,6 @@ jobs:
       - name: Build Tauri app
         run: npm run tauri -- build --verbose ${{ matrix.build_args }}
 
-      - name: Smoke test Windows installation and upgrade
-        if: runner.os == 'Windows'
-        env:
-          WINDOWS_ARM64: ${{ matrix.platform == 'windows-arm64' }}
-        run: pwsh -File tests/check_windows_installer_upgrade.ps1
-
       - name: Verify macOS bundle identity
         if: runner.os == 'macOS'
         run: |
@@ -441,6 +435,12 @@ jobs:
           name: ${{ matrix.installer_artifact }}
           path: ${{ matrix.installer_paths }}
           if-no-files-found: error
+
+      - name: Smoke test Windows installation and upgrade
+        if: runner.os == 'Windows'
+        env:
+          WINDOWS_ARM64: ${{ matrix.platform == 'windows-arm64' }}
+        run: pwsh -File tests/check_windows_installer_upgrade.ps1
 
   # ── Create GitHub Release (only on tag push) ─────────────────────────────
   release:
