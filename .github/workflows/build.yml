@@ -234,9 +234,13 @@ jobs:
           plist="$contents/Info.plist"
           test "$(plutil -extract CFBundleExecutable raw -o - "$plist")" = SocketSweep
           test "$(plutil -extract CFBundleDisplayName raw -o - "$plist")" = SocketSweep
-          test "$(plutil -extract LSMinimumSystemVersion raw -o - "$plist")" = 11.0
+          test "$(plutil -extract LSMinimumSystemVersion raw -o - "$plist")" = 13.3
           test -x "$contents/MacOS/SocketSweep"
           test -n "$(plutil -extract NSLocalNetworkUsageDescription raw -o - "$plist")"
+          for arch in x86_64 arm64; do
+            minimum=$(xcrun vtool -arch "$arch" -show-build "$contents/MacOS/SocketSweep" | awk '$1 == "minos" {print $2}')
+            test "$minimum" = 13.3
+          done
 
       - name: Verify Debian package metadata and launcher
         if: runner.os == 'Linux'
