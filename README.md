@@ -78,10 +78,12 @@ Measure ADB and MTP file copy throughput separately using the [transfer benchmar
 
 > **Arch Linux (x86_64):** Use the **Linux AppImage** linked above. Make the downloaded AppImage executable, then open it ([AppImage instructions](https://docs.appimage.org/introduction/quickstart.html)). The `.deb` download is for Debian/Ubuntu; `pacman` requires an Arch package.
 
-> **macOS note:** Since the build is ad-hoc signed, run this once after installing:
+> **macOS note:** Drag SocketSweep to **Applications** and open it. If Gatekeeper says the ad-hoc-signed app is damaged, verify your official DMG against `SHA256SUMS` before running this command, then reopen SocketSweep:
 > ```bash
 > xattr -cr /Applications/SocketSweep.app
 > ```
+>
+> If macOS asks for Local Network access, that permission is for ADB's wireless device discovery. Choose **Don’t Allow** if you connect over USB.
 
 ### 2. Enable USB Debugging on your phone
 SocketSweep requires **Android 12 (API 31) or newer**.
