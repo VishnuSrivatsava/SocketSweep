@@ -1,4 +1,5 @@
 {
+  "mainBinaryName": "socketsweep",
   "bundle": {
     "resources": [
       "bin/adb"

@@ -1,8 +1,8 @@
 [package]
 name = "tauri-app"
 version = "0.1.0"
-description = "A Tauri App"
-authors = ["you"]
+description = "Android storage analyzer"
+authors = ["Vishnu Srivatsava <49309611+VishnuSrivatsava@users.noreply.github.com>"]
 license = "GPL-3.0"
 edition = "2021"
 rust-version = "1.90"

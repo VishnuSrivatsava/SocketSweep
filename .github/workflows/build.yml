@@ -50,8 +50,7 @@ jobs:
             adb_url: https://dl.google.com/android/repository/platform-tools_r37.0.1-win.zip
             adb_sha256: 45f4d63113e895ebde0c90f194099a4676b6ac653bd28d54314a9e022bbc1a99
           # Native Windows-on-ARM app shell. Google publishes no arm64 ADB,
-          # so the x64 adb.exe is bundled as a sidecar: Windows-on-ARM runs
-          # x64 processes under emulation, keeping device operations working.
+          # so the x86 adb.exe sidecar runs under Windows emulation.
           - os: windows-11-arm
             platform: windows-arm64
             daemon_platform: windows
@@ -235,8 +234,26 @@ jobs:
           plist="$contents/Info.plist"
           test "$(plutil -extract CFBundleExecutable raw -o - "$plist")" = SocketSweep
           test "$(plutil -extract CFBundleDisplayName raw -o - "$plist")" = SocketSweep
+          test "$(plutil -extract LSMinimumSystemVersion raw -o - "$plist")" = 13.3
           test -x "$contents/MacOS/SocketSweep"
           test -n "$(plutil -extract NSLocalNetworkUsageDescription raw -o - "$plist")"
+          for arch in x86_64 arm64; do
+            minimum=$(xcrun vtool -arch "$arch" -show-build "$contents/MacOS/SocketSweep" | awk '$1 == "minos" {print $2}')
+            test "$minimum" = 13.3
+          done
+
+      - name: Verify Debian package metadata and launcher
+        if: runner.os == 'Linux'
+        run: |
+          deb=$(find src-tauri/target/release/bundle/deb -name '*.deb' -print -quit)
+          test "$(dpkg-deb --field "$deb" Package)" = socket-sweep
+          test "$(dpkg-deb --field "$deb" Maintainer)" = 'Vishnu Srivatsava <49309611+VishnuSrivatsava@users.noreply.github.com>'
+          test "$(dpkg-deb --field "$deb" Description | head -1)" = 'Android storage analyzer'
+          package_dir=$(mktemp -d)
+          trap 'rm -rf "$package_dir"' EXIT
+          dpkg-deb --extract "$deb" "$package_dir"
+          test -x "$package_dir/usr/bin/socketsweep"
+          grep -Fx 'Exec=socketsweep' "$package_dir/usr/share/applications/SocketSweep.desktop"
 
       - name: Test Rust bridge
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib
@@ -277,16 +294,10 @@ jobs:
           ls -la "$APPDIR"
 
           # Guarantee the root icon (.DirIcon must resolve to a real file).
-          # Prefer the productName-named png (matches Icon= in the desktop
-          # file); the bundler may also place one named after the binary
-          # (tauri-app.png), which find would otherwise pick first.
-          ICON=$(find "$APPDIR" -maxdepth 1 -name "SocketSweep.png" | head -1)
-          if [ -z "$ICON" ]; then
-            ICON=$(find "$APPDIR" -maxdepth 1 -name "*.png" | head -1)
-          fi
-          if [ -z "$ICON" ]; then
-            cp src-tauri/icons/128x128.png "$APPDIR/SocketSweep.png"
-            ICON="$APPDIR/SocketSweep.png"
+          # Match the generated desktop entry's Icon=socketsweep.
+          ICON="$APPDIR/socketsweep.png"
+          if [ ! -e "$ICON" ]; then
+            cp src-tauri/icons/128x128.png "$ICON"
           fi
           ICON_NAME=$(basename "$ICON")
           echo "Linking .DirIcon -> $ICON_NAME"
@@ -398,6 +409,9 @@ jobs:
             echo "::error::Root .desktop symlink is dangling after repack"
             exit 1
           fi
+          test -x "$APPDIR/usr/bin/socketsweep"
+          grep -Fx 'Exec=socketsweep' "$DESKTOP"
+          grep -Fx 'Icon=socketsweep' "$DESKTOP"
 
           rm -rf squashfs-root appimagetool
           echo "✓ AppImage patched with .DirIcon and verified"
