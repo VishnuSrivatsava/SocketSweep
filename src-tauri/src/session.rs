@@ -1,13 +1,15 @@
 //! One connection owns its device files, allocated forward and lifetime child.
 //! Teardown never identifies a remote process by a name or reusable PID.
 use crate::{
-    adb_with_input_timeout, device_shell_command, new_random_id, require_handshake,
+    adb_command, adb_with_input_timeout, device_shell_command, new_random_id, require_handshake,
     select_privilege, Privilege,
 };
 use std::io::Read;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
+#[cfg(all(test, unix))]
+use std::process::Command;
 use std::sync::mpsc::{sync_channel, Receiver};
 use std::time::{Duration, Instant};
 
@@ -286,7 +288,7 @@ impl Session {
         );
         // Raw shell protocol forwards stdin EOF. No nohup, PTY, token argv,
         // inherited terminal input, or unbounded captured daemon diagnostics.
-        let mut child = Command::new(&self.adb)
+        let mut child = adb_command(&self.adb)
             .args(["-s", &self.serial, "shell", "-T", &launch])
             .stdin(Stdio::piped())
             .stdout(Stdio::null())

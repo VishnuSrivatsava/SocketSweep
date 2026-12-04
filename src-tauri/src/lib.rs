@@ -123,6 +123,21 @@ fn get_bundled_binary(app: &tauri::AppHandle, name: &str) -> Result<std::path::P
 
 // ── ADB helper ──────────────────────────────────────────────────────────────
 
+fn adb_command(adb_path: &std::path::Path) -> Command {
+    let command = Command::new(adb_path);
+    #[cfg(windows)]
+    let command = {
+        use std::os::windows::process::CommandExt;
+
+        // A GUI process otherwise opens a console for the ADB client.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut command = command;
+        command.creation_flags(CREATE_NO_WINDOW);
+        command
+    };
+    command
+}
+
 /// Run an ADB command and return its stdout. Maps any failure to a
 /// human-readable `Err(String)`.
 fn adb(adb_path: &std::path::Path, args: &[&str]) -> Result<String, String> {
@@ -142,7 +157,7 @@ fn adb_with_input_timeout(adb_path: &std::path::Path, args: &[&str], input: Opti
     if input.is_some_and(|bytes| bytes.len() > 128) { return Err("ADB input exceeds limit".into()); }
     if timeout.is_zero() { return Err("ADB command timed out".into()); }
     let deadline = Instant::now() + timeout;
-    let mut child = Command::new(adb_path).args(args)
+    let mut child = adb_command(adb_path).args(args)
         .stdin(if input.is_some() { std::process::Stdio::piped() } else { std::process::Stdio::null() })
         .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped())
         .spawn().map_err(|e| format!("Failed to execute adb binary at {:?}: {e}", adb_path))?;
