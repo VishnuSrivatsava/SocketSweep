@@ -25,7 +25,7 @@ function Spinner({ size = 20, className = "" }: { size?: number; className?: str
 
 // ── Setup Screen ────────────────────────────────────────────────────────────
 
-export function SetupScreen({ onConnect, loading, rootMode, onRootModeChange, rootPath, onRootPathChange, deviceSelection }: {
+export function SetupScreen({ onConnect, loading, rootMode, onRootModeChange, rootPath, onRootPathChange, deviceSelection, lastError, onDismissError }: {
   onConnect: () => void;
   loading: boolean;
   rootMode: boolean;
@@ -33,6 +33,8 @@ export function SetupScreen({ onConnect, loading, rootMode, onRootModeChange, ro
   rootPath: string;
   onRootPathChange: (path: string) => void;
   deviceSelection: ReturnType<typeof useDevices>;
+  lastError: string | null;
+  onDismissError: () => void;
 }) {
   const { devices, serial, select, loading: refreshing, error, refresh, ready } = deviceSelection;
   return (
@@ -119,6 +121,20 @@ export function SetupScreen({ onConnect, loading, rootMode, onRootModeChange, ro
                 Internal scans exclude virtual filesystems and duplicate storage views;
                 removable storage is excluded from the whole-device scan.
               </p>
+            </div>
+          )}
+          {lastError && !loading && (
+            <div id="last-scan-error" role="alert" className="w-full rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-xs leading-relaxed">
+              <div className="flex items-start justify-between gap-3">
+                <p className="font-semibold text-red-300">The last scan did not finish</p>
+                <button type="button" id="btn-dismiss-error" onClick={onDismissError}
+                  className="shrink-0 text-zinc-400 hover:text-zinc-200">Dismiss</button>
+              </div>
+              <p className="mt-1 break-words text-zinc-300">{lastError.split("\n", 1)[0]}</p>
+              {lastError.includes("\n") && <details className="mt-2 text-zinc-500">
+                <summary className="cursor-pointer hover:text-zinc-300">Technical details</summary>
+                <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-lg border border-zinc-800 bg-zinc-900 p-3 font-mono">{lastError}</pre>
+              </details>}
             </div>
           )}
           {/* Connect Button */}

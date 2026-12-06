@@ -19,7 +19,7 @@ function App() {
   }, []);
   const {
     phase, deviceSelection, selectedSerial, rootMode, setRootMode, rootPath, setRootPath,
-    scanData, busy, statusText, scanProgress, cancelScan, cancelling, confirmDelete,
+    scanData, busy, statusText, scanProgress, cancelScan, cancelling, confirmDelete, lastError, dismissError,
     handleConnect, handleRescan, handleDisconnect, handleNuke, executeDelete, cancelDelete,
   } = useScanSession(pushToast, addLog);
 
@@ -37,6 +37,8 @@ function App() {
             rootPath={rootPath}
             onRootPathChange={setRootPath}
             deviceSelection={deviceSelection}
+            lastError={lastError}
+            onDismissError={dismissError}
           />
         )}
         {phase === "scanning" && <ScanningScreen statusText={statusText} progress={scanProgress} onCancel={cancelScan} cancelling={cancelling} />}
