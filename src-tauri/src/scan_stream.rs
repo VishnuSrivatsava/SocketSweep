@@ -13,7 +13,14 @@ const MAX_BATCH_ENTRIES: usize = 128;
 // Eight 16 KiB paths fit in the 1 MiB IPC summary even with JSON escaping.
 const MAX_UNREADABLE_DIRECTORIES: usize = 8;
 const MAX_NODES: usize = 2_000_000;
-const MAX_TREE_BYTES: usize = 128 * 1024 * 1024;
+const MAX_TREE_BYTES: usize = 256 * 1024 * 1024;
+// Host bytes retained per entry besides its name: the node record, its slot
+// and child-list header in the catalog's child index, and the shared name's
+// allocation header. Full paths are rebuilt on demand and never stored, so
+// they are not charged (#218). The 2M entry limit binds first for typical
+// names; MAX_TREE_BYTES bounds scans with long names.
+const ENTRY_BYTES: usize =
+    std::mem::size_of::<Node>() + std::mem::size_of::<Vec<u32>>() + std::mem::size_of::<u32>() + 32;
 #[cfg(test)]
 const MAX_RESULT_BYTES: usize = 256 * 1024 * 1024;
 const MAX_SAFE_INTEGER: u64 = (1u64 << 53) - 1;
@@ -317,6 +324,13 @@ pub fn read(
     read_with_tree_budget(reader, expected_read_only, MAX_TREE_BYTES, progress)
 }
 
+fn limit_reached(observed: &Progress) -> String {
+    format!(
+        "Scan reached the desktop indexing limit after {} files and {} folders.",
+        observed.files, observed.directories
+    )
+}
+
 fn read_with_tree_budget(
     reader: &mut impl StreamReader,
     expected_read_only: bool,
@@ -361,16 +375,16 @@ fn read_with_tree_budget(
                     return Err("Invalid scan batch size".into());
                 }
                 for entry in entries {
+                    if nodes.len() >= MAX_NODES {
+                        return Err(limit_reached(&observed));
+                    }
                     if entry.id != nodes.len()
-                        || nodes.len() >= MAX_NODES
                         || entry.size > MAX_SAFE_INTEGER
                         || (entry.kind != Kind::File && entry.size != 0)
                         || (!entry.counted && entry.size != 0)
                         || (entry.kind == Kind::Other && entry.counted)
                     {
-                        return Err(
-                            "Invalid scan entry or scan exceeds the current entry limit".into()
-                        );
+                        return Err("Invalid scan entry".into());
                     }
                     let (path_bytes, depth, next_sibling) = if let Some(parent_id) = entry.parent {
                         let parent = nodes
@@ -406,23 +420,11 @@ fn read_with_tree_budget(
                     if path_bytes > 16 * 1024 || depth > 64 {
                         return Err("Scan path/depth limit exceeded".into());
                     }
-                    // Ancestor names are already represented by directory records.
-                    // Keep the original allowance for directories and the first
-                    // child of each parent, where the child index allocates.
-                    let name_bytes = entry.name.len();
-                    let path_allowance = if entry.kind == Kind::Directory || next_sibling == NONE {
-                        path_bytes
-                    } else {
-                        name_bytes
-                    };
                     tree_bytes = tree_bytes
-                        .checked_add(path_allowance + name_bytes + 256)
+                        .checked_add(ENTRY_BYTES + entry.name.len())
                         .ok_or("Scan memory limit exceeded")?;
                     if tree_bytes > max_tree_bytes {
-                        return Err(format!(
-                            "Scan reached the desktop indexing limit after {} files and {} folders.",
-                            observed.files, observed.directories
-                        ));
+                        return Err(limit_reached(&observed));
                     }
                     if entry.counted {
                         if entry.kind == Kind::Directory {
@@ -783,23 +785,21 @@ mod tests {
     }
     #[test]
     fn indexing_limit_reports_counts_before_the_rejected_entry() {
+        // Directory depth and path length are not charged: only each entry's
+        // retained record and name. Long ancestor names must not change the cost.
         let name = "d".repeat(255);
         let depth = 3;
         let mut bytes = encode(&start());
         let mut directories = vec![root()];
-        let mut path_bytes = "/fixture".len();
-        let mut directory_budget = path_bytes + "fixture".len() + 256;
+        let mut budget = ENTRY_BYTES + "fixture".len();
         for id in 1..=depth {
             directories.push(json!({"id":id,"parent":id-1,"name":name,
                 "kind":"directory","size":0,"counted":true}));
-            path_bytes += 1 + name.len();
-            directory_budget += path_bytes + name.len() + 256;
+            budget += ENTRY_BYTES + name.len();
         }
         bytes.extend(encode(&json!({"type":"entries","entries":directories})));
         let files = 25;
-        let file_cost = 2 * "file-00000".len() + 256;
-        let first_child_allowance = path_bytes + 1;
-        let budget = directory_budget + first_child_allowance + files * file_cost;
+        budget += files * (ENTRY_BYTES + "file-00000".len());
         for start in (0..=files).step_by(MAX_BATCH_ENTRIES) {
             let entries: Vec<_> = (start..(start + MAX_BATCH_ENTRIES).min(files + 1))
                 .map(|index| json!({"id":depth+1+index,"parent":depth,

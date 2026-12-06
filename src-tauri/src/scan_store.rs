@@ -3,9 +3,8 @@
 use crate::scan_stream::{Kind, Node, Response, NONE};
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
+use std::collections::{BTreeMap, BinaryHeap};
 use std::io::Write;
-use std::ops::Bound::{Excluded, Unbounded};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -18,6 +17,67 @@ pub const MAX_SEARCH_RESULTS: usize = 100;
 const CHART_SIZE: usize = 64;
 const MAX_QUERY_BYTES: usize = 1024 * 1024;
 type Key = (Reverse<u64>, Arc<str>, u32);
+
+fn order(nodes: &[Node], id: u32) -> (Reverse<u64>, &str, u32) {
+    let node = &nodes[id as usize];
+    (Reverse(node.size), &node.name, id)
+}
+
+/// Each directory's live children, sorted by size (descending), name and ID.
+/// A sorted ID list costs 4 bytes per child. Per-directory BTreeSets allocated
+/// a node of several hundred bytes even for one child, which made folder-heavy
+/// scans hit the indexing limit (#218). The order is read from the nodes, so a
+/// child must be removed before its size changes and inserted again after.
+struct ChildIndex(Vec<Vec<u32>>);
+
+impl ChildIndex {
+    fn new(nodes: &[Node]) -> Self {
+        let mut counts = vec![0u32; nodes.len()];
+        for node in nodes.iter().skip(1) {
+            counts[node.parent as usize] += 1;
+        }
+        let mut lists: Vec<Vec<u32>> = counts
+            .iter()
+            .map(|&count| Vec::with_capacity(count as usize))
+            .collect();
+        drop(counts);
+        for (id, node) in nodes.iter().enumerate().skip(1) {
+            lists[node.parent as usize].push(id as u32);
+        }
+        for list in &mut lists {
+            list.sort_unstable_by(|&a, &b| order(nodes, a).cmp(&order(nodes, b)));
+        }
+        Self(lists)
+    }
+    fn get(&self, parent: u32) -> &[u32] {
+        &self.0[parent as usize]
+    }
+    fn search(&self, nodes: &[Node], parent: u32, id: u32) -> Result<usize, usize> {
+        let key = order(nodes, id);
+        self.0[parent as usize].binary_search_by(|&probe| order(nodes, probe).cmp(&key))
+    }
+    fn position(&self, nodes: &[Node], parent: u32, id: u32) -> Option<usize> {
+        self.search(nodes, parent, id).ok()
+    }
+    fn remove(&mut self, nodes: &[Node], parent: u32, id: u32) -> bool {
+        match self.search(nodes, parent, id) {
+            Ok(index) => {
+                self.0[parent as usize].remove(index);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+    fn insert(&mut self, nodes: &[Node], parent: u32, id: u32) -> bool {
+        match self.search(nodes, parent, id) {
+            Ok(_) => false,
+            Err(index) => {
+                self.0[parent as usize].insert(index, id);
+                true
+            }
+        }
+    }
+}
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -106,7 +166,7 @@ pub struct Catalog {
     generation: String,
     revision: u32,
     response: Response,
-    children: Vec<BTreeSet<Key>>,
+    children: ChildIndex,
 }
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -219,14 +279,7 @@ fn json(value: &impl Serialize) -> Result<String, String> {
 impl Catalog {
     pub fn new(mut response: Response, generation: String) -> Self {
         let started = Instant::now();
-        let mut children = vec![BTreeSet::new(); response.nodes.len()];
-        for (id, node) in response.nodes.iter().enumerate().skip(1) {
-            children[node.parent as usize].insert((
-                Reverse(node.size),
-                node.name.clone(),
-                id as u32,
-            ));
-        }
+        let children = ChildIndex::new(&response.nodes);
         response.sort_ms += started.elapsed().as_millis() as u64;
         Self {
             generation,
@@ -319,7 +372,7 @@ impl Catalog {
             },
             size: node.size,
             counted: node.counted,
-            child_count: self.children[id as usize].len(),
+            child_count: self.children.get(id).len(),
             can_delete: self.can_delete(id),
         }
     }
@@ -356,61 +409,38 @@ impl Catalog {
     ) -> Result<String, String> {
         self.scope(generation, revision)?;
         self.node(id)?;
-        let children = &self.children[id as usize];
-        let keys: Vec<&Key> = if let Some(cursor) = cursor {
+        let children = self.children.get(id);
+        let (start, end) = if let Some(cursor) = cursor {
             let child = self.node(cursor.node_id)?;
             if child.parent != id {
                 return Err("Invalid directory cursor".into());
             }
-            let key = self.key(cursor.node_id);
-            if !children.contains(&key) {
-                return Err("Invalid directory cursor".into());
-            }
+            let index = self
+                .children
+                .position(&self.response.nodes, id, cursor.node_id)
+                .ok_or("Invalid directory cursor")?;
             match cursor.direction {
-                Direction::Next => children
-                    .range((Excluded(key), Unbounded))
-                    .take(PAGE_SIZE)
-                    .collect(),
-                Direction::Previous => {
-                    let mut page: Vec<_> = children
-                        .range((Unbounded, Excluded(key)))
-                        .rev()
-                        .take(PAGE_SIZE)
-                        .collect();
-                    page.reverse();
-                    page
-                }
+                Direction::Next => (index + 1, (index + 1 + PAGE_SIZE).min(children.len())),
+                Direction::Previous => (index.saturating_sub(PAGE_SIZE), index),
             }
         } else {
-            children.iter().take(PAGE_SIZE).collect()
+            (0, PAGE_SIZE.min(children.len()))
         };
+        let page = &children[start..end];
         // A fabricated boundary cursor must not hide a nonempty directory.
-        if keys.is_empty() && !children.is_empty() {
+        if page.is_empty() && !children.is_empty() {
             return Err("Directory cursor has no page".into());
         }
-        let previous_cursor = keys
-            .first()
-            .filter(|key| {
-                children
-                    .range((Unbounded, Excluded((**key).clone())))
-                    .next()
-                    .is_some()
-            })
-            .map(|key| Cursor {
-                direction: Direction::Previous,
-                node_id: key.2,
-            });
-        let next_cursor = keys
+        let previous_cursor = page.first().filter(|_| start > 0).map(|&node_id| Cursor {
+            direction: Direction::Previous,
+            node_id,
+        });
+        let next_cursor = page
             .last()
-            .filter(|key| {
-                children
-                    .range((Excluded((**key).clone()), Unbounded))
-                    .next()
-                    .is_some()
-            })
-            .map(|key| Cursor {
+            .filter(|_| end < children.len())
+            .map(|&node_id| Cursor {
                 direction: Direction::Next,
-                node_id: key.2,
+                node_id,
             });
         let mut breadcrumbs = Vec::new();
         let mut current = id;
@@ -426,11 +456,12 @@ impl Catalog {
         let mut chart: Vec<_> = children
             .iter()
             .take(CHART_SIZE)
-            .filter(|key| key.0 .0 > 0)
-            .map(|key| Tile {
-                node_id: Some(key.2),
-                name: &key.1,
-                size: key.0 .0,
+            .map(|&child| (child, &self.response.nodes[child as usize]))
+            .filter(|(_, node)| node.size > 0)
+            .map(|(child, node)| Tile {
+                node_id: Some(child),
+                name: &node.name,
+                size: node.size,
             })
             .collect();
         let remainder =
@@ -449,7 +480,7 @@ impl Catalog {
             node: self.summary_node(id),
             path: self.path(id),
             breadcrumbs,
-            children: keys.iter().map(|key| self.summary_node(key.2)).collect(),
+            children: page.iter().map(|&child| self.summary_node(child)).collect(),
             previous_cursor,
             next_cursor,
             chart,
@@ -471,11 +502,14 @@ impl Catalog {
             ));
         }
         let mut best = BinaryHeap::<Key>::with_capacity(limit);
-        self.visit_files(|key, _| {
+        self.visit_files(|id, node| {
             if best.len() < limit {
-                best.push(key.clone());
-            } else if key < best.peek().unwrap() {
-                *best.peek_mut().unwrap() = key.clone();
+                best.push(self.key(id));
+            } else {
+                let worst = best.peek().unwrap();
+                if (Reverse(node.size), &*node.name, id) < (worst.0, &*worst.1, worst.2) {
+                    *best.peek_mut().unwrap() = self.key(id);
+                }
             }
         });
         #[derive(Serialize)]
@@ -510,15 +544,15 @@ impl Catalog {
     }
     // Traverse the live index, so removed directories' descendants are absent.
     // Both analyses use O(depth) traversal state rather than copying the tree.
-    fn visit_files(&self, mut visit: impl FnMut(&Key, &Node)) {
-        let mut pending = vec![self.children[0].iter()];
+    fn visit_files(&self, mut visit: impl FnMut(u32, &Node)) {
+        let mut pending = vec![self.children.get(0).iter()];
         while let Some(children) = pending.last_mut() {
-            if let Some(key) = children.next() {
-                let node = &self.response.nodes[key.2 as usize];
+            if let Some(&id) = children.next() {
+                let node = &self.response.nodes[id as usize];
                 if node.kind == Kind::Directory {
-                    pending.push(self.children[key.2 as usize].iter());
+                    pending.push(self.children.get(id).iter());
                 } else if node.kind == Kind::File && node.counted {
-                    visit(key, node);
+                    visit(id, node);
                 }
             } else {
                 pending.pop();
@@ -534,16 +568,15 @@ impl Catalog {
         folder: u32,
         mut visit: impl FnMut(u32, &Node) -> Result<bool, String>,
     ) -> Result<(), String> {
-        let mut pending = vec![self.children[folder as usize].iter()];
+        let mut pending = vec![self.children.get(folder).iter()];
         while let Some(children) = pending.last_mut() {
-            if let Some(key) = children.next() {
-                let id = key.2;
+            if let Some(&id) = children.next() {
                 let node = &self.response.nodes[id as usize];
                 if !visit(id, node)? {
                     break;
                 }
                 if node.kind == Kind::Directory {
-                    pending.push(self.children[id as usize].iter());
+                    pending.push(self.children.get(id).iter());
                 }
             } else {
                 pending.pop();
@@ -810,16 +843,18 @@ impl Catalog {
         self.scope(&plan.generation, plan.revision)?;
         let node = self.node(plan.node_id)?;
         let (size, files, dirs, parent) = (node.size, node.files, node.directories, node.parent);
-        let key = self.key(plan.node_id);
-        if !self.children[parent as usize].remove(&key) {
+        if !self.children.remove(&self.response.nodes, parent, plan.node_id) {
             return Err("Scan deletion index is inconsistent".into());
         }
         self.response.nodes[plan.node_id as usize].deleted = true;
         let mut ancestor = parent;
         while ancestor != NONE {
-            let key = self.key(ancestor);
+            let parent = self.response.nodes[ancestor as usize].parent;
+            // Remove while the stored order still matches this ancestor's size.
+            if parent != NONE && !self.children.remove(&self.response.nodes, parent, ancestor) {
+                return Err("Scan deletion index is inconsistent".into());
+            }
             let node = &mut self.response.nodes[ancestor as usize];
-            let parent = node.parent;
             node.size = node
                 .size
                 .checked_sub(size)
@@ -832,12 +867,8 @@ impl Catalog {
                 .directories
                 .checked_sub(dirs)
                 .ok_or("Invalid scan directory count after deletion")?;
-            if parent != NONE {
-                if !self.children[parent as usize].remove(&key) {
-                    return Err("Scan deletion index is inconsistent".into());
-                }
-                let updated = self.key(ancestor);
-                self.children[parent as usize].insert(updated);
+            if parent != NONE && !self.children.insert(&self.response.nodes, parent, ancestor) {
+                return Err("Scan deletion index is inconsistent".into());
             }
             ancestor = parent;
         }
@@ -907,6 +938,7 @@ mod tests {
     use super::*;
     use crate::scan_stream;
     use serde_json::{json, Value};
+    use std::collections::BTreeSet;
     use std::io::Cursor as Reader;
 
     fn frame(kind: &str, data: Value) -> Vec<u8> {
@@ -1672,6 +1704,106 @@ mod tests {
         assert_eq!(result["summary"]["total_dirs"], 1);
         assert_eq!(result["summary"]["total_files"], 1);
         assert_eq!(result["summary"]["total_size"], 40);
+    }
+    #[test]
+    fn child_order_and_paging_match_an_ordered_set_through_random_deletes() {
+        // The sorted ID lists must page exactly like the previous per-directory
+        // BTreeSet<(Reverse(size), name, id)>, including after deletions move
+        // ancestors. Deterministic xorshift; no randomness between runs.
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move |bound: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % bound
+        };
+        // (parent, name, is_dir, own size)
+        let mut model: Vec<(Option<usize>, String, bool, u64)> = vec![(None, "fixture".into(), true, 0)];
+        let mut dirs = vec![0usize];
+        while model.len() < 700 {
+            let parent = dirs[next(dirs.len() as u64) as usize];
+            let id = model.len();
+            // Few distinct sizes and names force ties broken by name, then ID.
+            let name = format!("n{}", next(6));
+            let name = format!("{name}-{id}");
+            if next(4) == 0 {
+                model.push((Some(parent), name, true, 0));
+                dirs.push(id);
+            } else {
+                model.push((Some(parent), name, false, next(5)));
+            }
+        }
+        // One directory wider than two pages.
+        let wide = model.len();
+        model.push((Some(0), "wide".into(), true, 0));
+        for index in 0..300 {
+            model.push((Some(wide), format!("w{}-{index}", index % 9), false, next(3)));
+        }
+        let entries: Vec<Value> = model
+            .iter()
+            .enumerate()
+            .map(|(id, (parent, name, is_dir, size))| {
+                entry(id, *parent, name, if *is_dir { "directory" } else { "file" }, *size, true)
+            })
+            .collect();
+        let mut store = Some(Catalog::new(fixture(&entries, false), "generation-a".into()));
+        let mut live = vec![true; model.len()];
+        for round in 0..=80 {
+            let current = store.as_ref().unwrap();
+            let mut size = vec![0u64; model.len()];
+            for id in (1..model.len()).rev() {
+                if live[id] {
+                    size[id] += model[id].3;
+                    let parent = model[id].0.unwrap();
+                    size[parent] += size[id];
+                }
+            }
+            for dir in (0..model.len()).filter(|&id| live[id] && model[id].2) {
+                let expected: Vec<u32> = (1..model.len())
+                    .filter(|&id| live[id] && model[id].0 == Some(dir))
+                    .map(|id| (Reverse(size[id]), model[id].1.as_str(), id as u32))
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .map(|key| key.2)
+                    .collect();
+                let ids = |page: &Value| -> Vec<u32> {
+                    page["children"].as_array().unwrap().iter().map(|c| c["id"].as_u64().unwrap() as u32).collect()
+                };
+                let first = value(current.view_json("generation-a", current.revision, dir as u32, None));
+                assert_eq!(first["node"]["child_count"], expected.len(), "round {round} dir {dir}");
+                assert!(first["previous_cursor"].is_null());
+                let mut forward = ids(&first);
+                let mut page = first;
+                while !page["next_cursor"].is_null() {
+                    let cursor: Cursor = serde_json::from_value(page["next_cursor"].clone()).unwrap();
+                    page = value(current.view_json("generation-a", current.revision, dir as u32, Some(cursor)));
+                    forward.extend(ids(&page));
+                }
+                assert_eq!(forward, expected, "round {round} dir {dir} forward");
+                let mut backward = ids(&page);
+                while !page["previous_cursor"].is_null() {
+                    let cursor: Cursor = serde_json::from_value(page["previous_cursor"].clone()).unwrap();
+                    page = value(current.view_json("generation-a", current.revision, dir as u32, Some(cursor)));
+                    let mut earlier = ids(&page);
+                    earlier.extend(backward);
+                    backward = earlier;
+                }
+                assert_eq!(backward, expected, "round {round} dir {dir} backward");
+            }
+            assert_eq!(current.summary_node(0).size, size[0]);
+            let candidates: Vec<usize> = (1..model.len()).filter(|&id| live[id]).collect();
+            if round == 80 || candidates.is_empty() {
+                break;
+            }
+            let target = candidates[next(candidates.len() as u64) as usize];
+            let plan = current.prepare_delete("generation-a", current.revision, target as u32).unwrap();
+            finish_delete(&mut store, &plan, success()).unwrap();
+            let mut stack = vec![target];
+            while let Some(id) = stack.pop() {
+                live[id] = false;
+                stack.extend((1..model.len()).filter(|&child| model[child].0 == Some(id)));
+            }
+        }
     }
     #[test]
     fn repeated_file_and_directory_deletes_match_recursive_reference_totals() {

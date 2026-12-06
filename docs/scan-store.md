@@ -70,9 +70,13 @@ full paths are reconstructed transiently, not stored on every UI row. Deleted
 subtree records remain allocated until the next scan/disconnect; tombstones
 preserve ID safety.
 
-The decoder keeps its existing 2,000,000-entry, depth-64, 16-KiB-path and
-128-MiB conservative ingestion bounds. Its estimate includes record/name/index
-and staging costs. Each query/summary/deletion response has a 1-MiB serialized
+The decoder keeps its 2,000,000-entry, depth-64 and 16-KiB-path bounds and a
+256-MiB ingestion estimate. The estimate charges each record's retained node,
+child-index and name bytes; it does not charge reconstructed paths. Each
+directory's children are a sorted list of 4-byte IDs ordered by size, name and
+ID. Per-directory ordered sets allocated a tree node of several hundred bytes
+even for one child, so folder-heavy scans hit the earlier 128-MiB limit at about
+220,000 folders (#218). Each query/summary/deletion response has a 1-MiB serialized
 limit; small daemon command replies have a 128-KiB read limit. These are data
 budgets, not a total-process RSS guarantee. `sort_ms` includes host aggregation,
 sorting and index construction; daemon timing fields retain their meanings.
@@ -144,14 +148,37 @@ queries. Successful runs verify totals, the first file page, and chart bytes.
 The output includes peak RSS for the Rust process. It excludes Tauri and the
 WebView, and budget-exhausted runs stop before catalog construction.
 
-The fixtures include wide folders of 360,000, 460,000, and 480,000 files and
-nested cases with 300,000 or 360,000 files below four or sixteen 32-byte
-directory names. The 360,000-file cases describe how path
-length affects admission and query time. Two additional fixtures use one file
-per directory to exercise catalogs with many small child indexes. The default invocation compares the
+The fixtures include wide folders of 360,000, 460,000, 480,000 and 1,900,000
+files and nested cases with 300,000 or 360,000 files below four or sixteen
+32-byte directory names. Three fixtures use one file per directory (210,000,
+230,000 and 950,000 folders) to exercise catalogs with many small child
+indexes. A 2,000,000-file fixture must stop with the indexing-limit error. The default invocation compares the
 current store with the historical full-tree implementation.
 
 ## Host fixture measurements
+
+### Folder-heavy capacity (#218)
+
+On 2026-12-06, Darwin arm64, `--capacity` mode, median peak Rust-process RSS of
+three runs. Before is `main` at `fe672b9`; after replaces per-directory ordered
+sets with sorted ID lists and charges retained bytes against 256 MiB.
+
+| Fixture | Before | After |
+| --- | ---: | ---: |
+| 360,000 files, one folder | 69.1 MiB | 46.5 MiB |
+| 460,000 files, one folder | 86.3 MiB | 58.7 MiB |
+| 480,000 files, one folder | Limit reached | 61.1 MiB |
+| 210,000 folders, one file each | 144.6 MiB | 56.2 MiB |
+| 230,000 folders, one file each | Limit reached | 61.3 MiB |
+| 1,900,000 files, one folder | Limit reached | 236.6 MiB |
+| 950,000 folders, one file each | Limit reached | 247.5 MiB |
+| 2,000,000 files, one folder | Limit reached | Limit reached after 1,924,537 files |
+
+The 1,900,000-file run decoded in 0.91 s and built its index in 0.23 s; root
+and folder queries took about 0.1 ms. These exclude Tauri and the WebView,
+which receive bounded pages rather than the tree.
+
+### Full-tree baseline comparison
 
 On 2026-10-14, Darwin arm64, Rust 1.95.0 and Node 26.7.0, three release-harness
 runs used identical stream-v1 bytes: 86,666 synthetic files in 32 directories
