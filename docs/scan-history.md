@@ -21,6 +21,13 @@ recorded, but different exclusion/duplicate counts do not compare.
   `~/.local/share/com.mathcuber.socketsweep`
 - Windows: `%APPDATA%\com.mathcuber.socketsweep`
 
+Debug builds never use these directories, so testing cannot change an
+installed copy's history. `npm run tauri:dev` and `npm run tauri:test-app`
+use the `com.mathcuber.socketsweep.dev` identifier (app name "SocketSweep
+Dev"), which gives them their own data directory and app identity. A debug
+build started any other way, such as plain `npm run tauri dev`, still keeps
+its history in a sibling `com.mathcuber.socketsweep.dev` directory.
+
 The file contains **device serials and scan-root paths**, access mode, exclusion
 policy, counting-semantics version, skipped-entry counts, totals and Unix
 recording times. It stores no descendant filenames, per-file inventory, file

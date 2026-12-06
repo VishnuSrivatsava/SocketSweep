@@ -1288,6 +1288,7 @@
     for (const outcome of ["failure", "cancel"]) {
       const scansBefore = calls.filter(call => call.command === "run_scan").length;
       const stopsBefore = calls.filter(call => call.command === "stop_daemon").length;
+      const discoveriesBefore = calls.filter(call => call.command === "list_devices").length;
       const rescanButton = document.querySelector("#btn-rescan");
       const stopButton = document.querySelector("#btn-disconnect");
       if (outcome === "failure") failScan = true; else holdScan = true;
@@ -1314,8 +1315,14 @@
         check(!failurePanel, "Cancelled rescan was reported as a failure");
       }
       check(calls.filter(call => call.command === "stop_daemon").length === stopsBefore + 1, "Rescan failure did not clean up exactly once");
+      // Returning to setup starts device discovery, which disables Connect until
+      // it settles. The first setup frame can still show the old enabled state,
+      // so wait for that discovery itself before clicking.
+      await waitFor(() => calls.filter(call => call.command === "list_devices").length > discoveriesBefore &&
+        !document.querySelector("#btn-refresh-devices").disabled && !document.querySelector("#btn-connect").disabled,
+        "Setup did not finish device discovery after the failed/cancelled rescan", 10000);
       document.querySelector("#btn-connect").click();
-      await waitFor(() => rows().length === 1, "Rescan guard remained held after failure/cancellation");
+      await waitFor(() => rows().length === 1, "Rescan guard remained held after failure/cancellation", 10000);
       check(calls.filter(call => call.command === "run_scan").length === scansBefore + 2, "Recovery did not start exactly one fresh scan");
     }
     // A deep scan root keeps the catalog consistent without inventing parent IDs.

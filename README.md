@@ -321,9 +321,14 @@ npm ci
 
 ### 3. Run the App
 ```bash
-npm run tauri dev
+npm run tauri:dev
 ```
 *Ensure your Android device is plugged in via USB and **USB Debugging** is enabled.*
+
+This runs as "SocketSweep Dev" (`com.mathcuber.socketsweep.dev`), separate from an
+installed SocketSweep: it has its own scan history and can run alongside it.
+`npm run tauri:test-app` builds the same identity as a standalone debug `.app`.
+Any debug build keeps its scan history apart from installed releases.
 
 Tagged builds use the `vX.Y.Z` Git tag as the release version. CI applies
 that version to the frontend package and Tauri configuration before packaging.
