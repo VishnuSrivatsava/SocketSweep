@@ -75,6 +75,9 @@ elif args[0] == "shell":
         os.execv(command[1], command[1:])
     elif "appops set" in command:
         pass
+    elif "socketsweep-*" in command:
+        fail("sweep")
+        sys.exit(subprocess.call(["/bin/sh", "-c", mapped(command)]))
     else:
         stage = ("mkdir" if "mkdir " in command else "token" if "cat > " in command else
                  "chmod" if "chmod " in command else "ready" if "if [ -f " in command else "cleanup")

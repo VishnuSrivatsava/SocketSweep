@@ -20,6 +20,26 @@ const START_TIMEOUT: Duration = Duration::from_secs(45);
 const CLEANUP_TIMEOUT: Duration = Duration::from_secs(5);
 // All bundled ABI builds use the API-31 NDK target in engine/build_daemon.py.
 const MIN_ANDROID_API: u32 = 31;
+/// Removes session directories that an earlier run could not clean up, for
+/// example after the app was force-quit or the cable was pulled. A directory
+/// is removed only when its name is exactly `socketsweep-<64 hex>`, it is not
+/// a link, no process on the device mentions it (live sessions keep a daemon
+/// or su wrapper whose arguments contain the path), and it has not changed for
+/// ten minutes, so another app instance that is still starting is left alone.
+/// A directory holding anything a session does not create is left untouched. Runs as shell: session directories are
+/// shell-owned even in root mode. Prints each removed directory.
+const STALE_SESSION_SWEEP: &str = r#"cd '/data/local/tmp/' 2>/dev/null || exit 0
+procs=$(ps -A -o args= 2>/dev/null) || exit 0
+for d in socketsweep-*; do
+  id=${d#socketsweep-}
+  case $id in ""|*[!0-9a-f]*) continue;; esac
+  [ ${#id} -eq 64 ] && [ -d "$d" ] && [ ! -L "$d" ] || continue
+  case $procs in *"/$d/"*|*"/$d'"*|*"/$d "*) continue;; esac
+  [ -n "$(find "$d" -maxdepth 0 -mmin +10 2>/dev/null)" ] || continue
+  extra=$(ls -A "$d" 2>&1 | grep -vxE 'token|ready|ready\.tmp|daemon') && continue
+  rm -f "$d/token" "$d/ready" "$d/ready.tmp" "$d/daemon" && rmdir "$d" 2>/dev/null && echo "$d"
+done
+exit 0"#;
 
 #[derive(Clone)]
 pub(super) struct Connection {
@@ -244,6 +264,8 @@ impl Session {
             bundled_daemon(daemon, &abis)?
         };
         self.privilege = select_privilege(root_mode, |args| self.adb(args, None, deadline))?;
+        // Best effort: a failed sweep must never block a new session.
+        let _ = self.adb(&["shell", STALE_SESSION_SWEEP], None, deadline);
         // The directory is shell-owned even for su launches, so adb push can
         // write into it. mkdir must succeed exclusively before cleanup owns it.
         self.adb(
@@ -848,6 +870,58 @@ mod tests {
                     assert!(!calls.contains(forbidden));
                 }
             }
+        }
+
+        #[test]
+        fn startup_sweeps_only_stale_session_directories() {
+            let device = Device::new();
+            let phone = device.root.join("phone");
+            let session_dir = |id: char| phone.join(format!("socketsweep-{}", id.to_string().repeat(64)));
+            let age = |path: &Path| {
+                assert!(Command::new("touch").args(["-h", "-t", "202001010000"]).arg(path).status().unwrap().success());
+            };
+            // A live session from another app instance, idle long enough to look old.
+            let (mut live, _) =
+                Session::start(device.client("live", "phone"), daemon(), "phone".into(), false).unwrap();
+            let live_dir = phone.join(live.directory.rsplit('/').next().unwrap());
+            age(&live_dir);
+            let stale = session_dir('a');
+            fs::create_dir(&stale).unwrap();
+            fs::write(stale.join("daemon"), "binary").unwrap();
+            fs::write(stale.join("ready"), r#"{"port":1,"pid":2}"#).unwrap();
+            age(&stale);
+            let starting = session_dir('b');
+            fs::create_dir(&starting).unwrap();
+            fs::write(starting.join("daemon"), "binary").unwrap();
+            let foreign = session_dir('c');
+            fs::create_dir(&foreign).unwrap();
+            fs::write(foreign.join("daemon"), "binary").unwrap();
+            fs::write(foreign.join("notes.txt"), "not ours").unwrap();
+            age(&foreign);
+            let misnamed = phone.join("socketsweep-old");
+            fs::create_dir(&misnamed).unwrap();
+            age(&misnamed);
+            let target = device.root.join("target");
+            fs::create_dir(&target).unwrap();
+            fs::write(target.join("daemon"), "binary").unwrap();
+            let link = session_dir('d');
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            age(&link);
+
+            let (mut session, _) =
+                Session::start(device.client("new", "phone"), daemon(), "phone".into(), false).unwrap();
+            assert!(!stale.exists());
+            assert!(live_dir.join("daemon").exists() && starting.join("daemon").exists());
+            assert!(foreign.join("daemon").exists() && foreign.join("notes.txt").exists());
+            assert!(misnamed.exists() && target.join("daemon").exists());
+            assert!(ping(&live).contains("\"status\":\"ok\""));
+            assert!(session.cleanup().is_empty() && live.cleanup().is_empty());
+
+            // A sweep that fails on the device never blocks a new session.
+            let adb = device.client("failing", "phone");
+            fail(&adb, "sweep");
+            let (mut after, _) = Session::start(adb, daemon(), "phone".into(), false).unwrap();
+            assert!(after.cleanup().is_empty());
         }
 
         #[test]

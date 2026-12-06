@@ -19,6 +19,22 @@ writes a distinct secret through stdin into `token` (0600). The daemon consumes
 and unlinks the token before accepting connections. Neither the session secret
 nor a public scan generation is used as a device-path identifier.
 
+A force-quit app or a pulled cable can leave a session directory behind.
+Before creating its own directory, startup runs a best-effort sweep as shell
+over `/data/local/tmp/socketsweep-*`. It removes a directory only when:
+
+- the name is exactly `socketsweep-` followed by 64 lowercase hex digits, and
+  the entry is a real directory, not a link;
+- no process on the device has the directory path in its arguments (a live
+  daemon or its `su` wrapper always does, because its token and ready paths
+  are arguments; shell is in the `readproc` group, so it sees every process);
+- the directory has not changed for ten minutes, so a session that another app
+  instance is still starting is left alone;
+- it holds nothing other than `token`, `ready`, `ready.tmp` and `daemon`.
+
+It deletes only those named files and then calls `rmdir`, never a recursive
+delete. If the sweep fails, startup continues.
+
 The daemon binds loopback port **0**, letting the device kernel allocate a free
 port. It atomically publishes a complete 0600 `ready` record containing its port
 and PID, without replacing an existing file or symlink. Publication uses atomic
