@@ -456,7 +456,9 @@ static void handle_client(int fd) {
         }
         std::string target = cmd.substr(7);
 
-        const auto result = safe_delete::remove(g_scan_root, target, cfg::MAX_DEPTH);
+        // Separate folders are emptied concurrently; FUSE serializes only
+        // unlinks within one directory.
+        const auto result = safe_delete::remove(g_scan_root, target, cfg::MAX_DEPTH, g_scan_threads);
         if (!result.error.empty()) {
             out.write("{\"status\":\"error\",\"message\":\"");
             json_escape_into(out, result.error);
