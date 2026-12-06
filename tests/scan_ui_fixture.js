@@ -1304,6 +1304,15 @@
       }
       await waitFor(() => document.querySelector("#btn-connect") && !document.querySelector("#btn-connect").disabled, "Failed/cancelled rescan did not return to ready setup");
       check(rows().length === 0, "Failed/cancelled rescan retained old results");
+      const failurePanel = document.querySelector("#last-scan-error");
+      if (outcome === "failure") {
+        check(failurePanel?.getAttribute("role") === "alert" && failurePanel.textContent.includes("Fixture rescan failure"),
+          "Failed rescan reason did not stay visible on setup");
+        document.querySelector("#btn-dismiss-error").click();
+        await waitFor(() => !document.querySelector("#last-scan-error"), "Failed-scan reason could not be dismissed");
+      } else {
+        check(!failurePanel, "Cancelled rescan was reported as a failure");
+      }
       check(calls.filter(call => call.command === "stop_daemon").length === stopsBefore + 1, "Rescan failure did not clean up exactly once");
       document.querySelector("#btn-connect").click();
       await waitFor(() => rows().length === 1, "Rescan guard remained held after failure/cancellation");

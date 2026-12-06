@@ -32,6 +32,13 @@ export function useScanSession(pushToast: PushToast, addLog: (message: string) =
   const confirmationRequest = useRef(0);
   const [confirmDelete, setConfirmDelete] = useState<(NodeDetail & { trigger: HTMLButtonElement }) | null>(null);
   const [statusText, setStatusText] = useState("Initializing…");
+  // The last failure that sent the app back to setup. Toasts disappear after a
+  // few seconds; a long scan that fails needs its reason to stay on screen.
+  const [lastError, setLastError] = useState<string | null>(null);
+  const dismissError = useCallback(() => setLastError(null), []);
+  const reportFailure = useCallback((message: string) => {
+    if (message !== "Scan cancelled") setLastError(message);
+  }, []);
   const { scanProgress, cancelling, runScan, cancelScan } = useScanRequest(pushToast);
   const requestScan = useCallback((path: string) => {
     snapshot.current = null;
@@ -44,6 +51,7 @@ export function useScanSession(pushToast: PushToast, addLog: (message: string) =
   const handleConnect = useCallback(async () => {
     if (actionPending.current || !deviceReady || !selectedSerial) return;
     actionPending.current = true;
+    setLastError(null);
     setPhase("connecting");
     const scanPath = rootMode ? rootPath : "/sdcard";
     let initialized = false;
@@ -77,11 +85,12 @@ export function useScanSession(pushToast: PushToast, addLog: (message: string) =
       const message = err instanceof Error ? err.message : String(err);
       pushToast(message.split("\n", 1)[0], message === "Scan cancelled" ? "info" : "error");
       addLog(`${message === "Scan cancelled" ? "[SCAN]" : "[ERROR]"} ${message}`);
+      reportFailure(message);
       setPhase("setup");
     } finally {
       actionPending.current = false;
     }
-  }, [pushToast, addLog, rootMode, rootPath, requestScan, selectedSerial, deviceReady]);
+  }, [pushToast, addLog, rootMode, rootPath, requestScan, selectedSerial, deviceReady, reportFailure]);
 
   // ── Rescan ──────────────────────────────────────────────────────────────
   const handleRescan = useCallback(async () => {
@@ -107,11 +116,12 @@ export function useScanSession(pushToast: PushToast, addLog: (message: string) =
       // old results rather than offering actions backed by an invalid scan.
       try { await stopDaemon(); } catch { /* retain the scan error */ }
       setScanData(null);
+      reportFailure(message);
       setPhase("setup");
     } finally {
       actionPending.current = false;
     }
-  }, [pushToast, addLog, scanData, requestScan]);
+  }, [pushToast, addLog, scanData, requestScan, reportFailure]);
 
   // ── Disconnect ──────────────────────────────────────────────────────────
   const handleDisconnect = useCallback(async () => {
@@ -180,12 +190,13 @@ export function useScanSession(pushToast: PushToast, addLog: (message: string) =
       // The daemon may have partially deleted a directory before reporting an
       // error. Discard its snapshot; never offer a blind retry with stale IDs.
       try { await stopDaemon(); } catch { /* retain the deletion error */ }
+      reportFailure(`Delete failed: ${message}. Reconnect and rescan before continuing.`);
       setPhase("setup");
     } finally {
       actionPending.current = false;
       setBusy(false);
     }
-  }, [confirmDelete, pushToast, addLog]);
+  }, [confirmDelete, pushToast, addLog, reportFailure]);
 
   const cancelDelete = () => {
     confirmationRequest.current += 1;
@@ -194,7 +205,7 @@ export function useScanSession(pushToast: PushToast, addLog: (message: string) =
 
   return {
     phase, deviceSelection, selectedSerial, rootMode, setRootMode, rootPath, setRootPath,
-    scanData, busy, statusText, scanProgress, cancelScan, cancelling, confirmDelete,
+    scanData, busy, statusText, scanProgress, cancelScan, cancelling, confirmDelete, lastError, dismissError,
     handleConnect, handleRescan, handleDisconnect, handleNuke, executeDelete, cancelDelete,
   };
 }
