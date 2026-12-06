@@ -6,11 +6,12 @@ import type { ScanResponse } from "./scanView";
 import { formatBytes } from "./formatBytes";
 import { SearchFiles } from "./SearchFiles";
 
-export function FileTypes({ scope, busy, onZoom, onNuke }: {
+export function FileTypes({ scope, busy, onZoom, onNuke, onExport }: {
   scope: ScanResponse;
   busy: boolean;
   onZoom: (id: number) => void;
   onNuke: (id: number, trigger: HTMLButtonElement) => void;
+  onExport: (id: number, name: string, size: number) => void;
 }) {
   const { generation, revision, total_files, total_size } = scope;
   const [retry, setRetry] = useState(0);
@@ -37,7 +38,7 @@ export function FileTypes({ scope, busy, onZoom, onNuke }: {
     returnFocus.current = null;
   }, [category]);
   if (category) {
-    return <SearchFiles scope={scope} folder={null} busy={busy} onZoom={onZoom} onNuke={onNuke}
+    return <SearchFiles scope={scope} folder={null} busy={busy} onZoom={onZoom} onNuke={onNuke} onExport={onExport}
       category={{ kind: category, clear: () => { returnFocus.current = category; setCategory(null); } }} />;
   }
   return <section aria-label="File types" ref={summary} tabIndex={-1} className="flex-1 min-h-0 overflow-y-auto px-6 pb-4">
