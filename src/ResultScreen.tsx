@@ -29,6 +29,7 @@ export function ResultScreen({
   onRescan,
   onDisconnect,
   onNuke,
+  onExport,
   busy,
   deviceSerial,
 }: {
@@ -36,6 +37,7 @@ export function ResultScreen({
   onRescan: () => void;
   onDisconnect: () => void;
   onNuke: (nodeId: number, trigger: HTMLButtonElement) => void;
+  onExport: (nodeId: number, name: string, size: number) => void;
   busy: boolean;
   deviceSerial: string;
 }) {
@@ -204,10 +206,10 @@ export function ResultScreen({
         <div ref={searchPanel} hidden={mode !== "search"}
           className={mode === "search" ? "flex flex-col flex-1 min-h-0" : "hidden"}>
           <SearchFiles key={searchVisit} scope={data} folder={searchFolder} active={mode === "search"}
-            busy={busy} onZoom={zoomFromSearch} onNuke={onNuke} />
+            busy={busy} onZoom={zoomFromSearch} onNuke={onNuke} onExport={onExport} />
         </div>
       )}
-      {mode === "apps" ? <AppUsage key={data.revision} scope={data} busy={busy} /> : mode === "types" ? <FileTypes scope={data} busy={busy} onZoom={onZoom} onNuke={onNuke} /> : mode === "largest" ? <LargestFiles scope={data} busy={busy} onZoom={onZoom} onNuke={onNuke} /> : mode === "map" && <div className={`flex-1 min-h-0 grid gap-3 px-4 pb-3 ${mapVisible
+      {mode === "apps" ? <AppUsage key={data.revision} scope={data} busy={busy} /> : mode === "types" ? <FileTypes scope={data} busy={busy} onZoom={onZoom} onNuke={onNuke} onExport={onExport} /> : mode === "largest" ? <LargestFiles scope={data} busy={busy} onZoom={onZoom} onNuke={onNuke} onExport={onExport} /> : mode === "map" && <div className={`flex-1 min-h-0 grid gap-3 px-4 pb-3 ${mapVisible
         ? "grid-rows-[7rem_minmax(0,1fr)] md:grid-rows-1 md:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]"
         : "grid-cols-1 grid-rows-1"}`}>
       <div id="storage-map-panel" ref={mapPanel} hidden={!mapVisible} className="min-h-0 min-w-0">
@@ -245,7 +247,7 @@ export function ResultScreen({
         {!page && !view.error && <p role="status" className="px-3 py-2 text-xs text-zinc-500">Loading storage map…</p>}
         {view.error && <div data-directory-query={zoomId} data-directory-request={view.request}><QueryError error={view.error} retry={view.retry} /></div>}
         {page && <FileTreeNode node={page.node} scope={data} parentSize={page.node.size} depth={0}
-          onNuke={onNuke} onZoom={onZoom} expanded={expanded} toggle={toggle} busy={busy} rootView={view} />}
+          onNuke={onNuke} onExport={onExport} onZoom={onZoom} expanded={expanded} toggle={toggle} busy={busy} rootView={view} />}
 
       </section>
       </div>}

@@ -50,6 +50,20 @@ pub(super) struct Connection {
     pub scan_directory_errors: bool,
 }
 
+#[cfg(test)]
+impl Connection {
+    /// Test-only construction for binding-identity checks. Real connections
+    /// always come from an authenticated session start.
+    pub(super) fn for_test(
+        address: SocketAddr,
+        token: String,
+        serial: String,
+        read_only: bool,
+    ) -> Self {
+        Self { address, token, serial, read_only, scan_directory_errors: true }
+    }
+}
+
 pub(super) struct Session {
     adb: PathBuf,
     serial: String,
