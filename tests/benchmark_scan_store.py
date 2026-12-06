@@ -99,10 +99,13 @@ def measure_capacity(work):
         ("nested", 300_000, nested),
         ("nested-large", 360_000, nested),
         ("deep", 360_000, nested * 4),
-        ("wide-near-budget", 460_000, ["folder-00"]),
-        ("wide-over-budget", 480_000, ["folder-00"]),
+        ("wide-460k", 460_000, ["folder-00"]),
+        ("wide-480k", 480_000, ["folder-00"]),
         ("sparse", 210_000, None),
-        ("sparse-over-budget", 230_000, None),
+        ("sparse-230k", 230_000, None),
+        ("wide-near-entry-limit", 1_900_000, ["folder-00"]),
+        ("sparse-near-entry-limit", 950_000, None),
+        ("over-entry-limit", 2_000_000, ["folder-00"]),
     ]
     reports = []
     for label, files, folders in cases:

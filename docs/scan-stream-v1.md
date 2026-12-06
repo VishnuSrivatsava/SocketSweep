@@ -112,11 +112,13 @@ operations. A filesystem operation already blocked in the kernel is not
 interruptible by this socket cancellation mechanism.
 
 The host accepts at most 2,000,000 records, depth 64, and path length 16 KiB.
-A conservative catalog estimate is capped at 128 MiB. Each record is charged
-256 bytes plus its name length and an allowance. Directories and the first
-child of each parent use their path length as the allowance. Remaining records
-use their own name length. Names are shared with the catalog index and complete
-paths are assembled on demand.
+A catalog estimate is capped at 256 MiB. Each record is charged the bytes the
+host retains for it: its node record, its slot and child-list header in the
+catalog's child index, a name allocation header, and its name length. That is
+124 bytes plus the name on 64-bit hosts. Complete paths are assembled on demand
+and never stored, so path length is not charged. With typical names, the
+2,000,000-record limit is reached first. Both limits report the file and
+folder counts indexed so far.
 Each UI query is capped at 1 MiB. Integer values and
 computed totals must fit JavaScript's exact integer range. These are data
 budgets, not promises that total process RSS equals those limits.
