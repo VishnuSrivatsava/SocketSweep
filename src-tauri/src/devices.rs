@@ -1,7 +1,8 @@
 //! Discovery is read-only. Only an explicitly selected, currently ready serial
 //! may be handed to a session; discovery order never grants selection authority.
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Condvar, Mutex, PoisonError};
 
 #[derive(Debug, serde::Serialize)]
 pub(super) struct Device {
@@ -10,7 +11,51 @@ pub(super) struct Device {
     model: Option<String>,
 }
 
+/// True while the launch-time `adb start-server` runs.
+static SERVER_STARTING: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+
+/// A cold ADB server holds its first reply until its initial USB scan ends,
+/// about three seconds even when the phone is online within milliseconds.
+/// Start it while the window loads instead of on the first discovery. This only
+/// starts the server: discovery still runs `devices -l` afterwards and never
+/// reuses a list from before the start finished.
+pub(super) fn start_server(adb: PathBuf) {
+    start_server_with(move || {
+        let started = std::time::Instant::now();
+        if let Err(error) = crate::adb(&adb, &["start-server"]) {
+            // Discovery reports the failure when its own command fails.
+            eprintln!("[ADB] Launch-time server start failed after {} ms: {error}", started.elapsed().as_millis());
+        }
+    });
+}
+
+fn start_server_with(start: impl FnOnce() + Send + 'static) {
+    struct Finished;
+    impl Drop for Finished {
+        fn drop(&mut self) {
+            *SERVER_STARTING.0.lock().unwrap_or_else(PoisonError::into_inner) = false;
+            SERVER_STARTING.1.notify_all();
+        }
+    }
+    *SERVER_STARTING.0.lock().unwrap_or_else(PoisonError::into_inner) = true;
+    let finished = Finished;
+    let spawned = std::thread::Builder::new().name("adb-start-server".into()).spawn(move || {
+        let _finished = finished;
+        start();
+    });
+    // A thread that never started drops its closure, and with it the guard.
+    drop(spawned);
+}
+
+/// Waits for a launch-time start, so discovery never races a second launch.
+/// The start is bounded by the ADB command timeout.
+fn wait_for_server_start() {
+    let starting = SERVER_STARTING.0.lock().unwrap_or_else(PoisonError::into_inner);
+    drop(SERVER_STARTING.1.wait_while(starting, |starting| *starting).unwrap_or_else(PoisonError::into_inner));
+}
+
 pub(super) fn list(adb: &Path) -> Result<Vec<Device>, String> {
+    wait_for_server_start();
     parse(&crate::adb(adb, &["devices", "-l"])?)
 }
 
@@ -67,6 +112,30 @@ fn parse(output: &str) -> Result<Vec<Device>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn discovery_waits_for_a_launch_time_server_start_even_if_it_fails() {
+        let finished = Arc::new(AtomicBool::new(false));
+        let done = finished.clone();
+        start_server_with(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            done.store(true, Ordering::SeqCst);
+        });
+        let started = Instant::now();
+        wait_for_server_start();
+        assert!(finished.load(Ordering::SeqCst), "discovery ran before the server start finished");
+        assert!(started.elapsed() >= Duration::from_millis(150));
+
+        // A start that panics must still release discovery.
+        start_server_with(|| panic!("simulated start failure"));
+        let started = Instant::now();
+        wait_for_server_start();
+        assert!(started.elapsed() < Duration::from_secs(5));
+        wait_for_server_start();
+    }
 
     #[test]
     fn parses_ready_usb_wireless_emulator_and_unavailable_devices() {
