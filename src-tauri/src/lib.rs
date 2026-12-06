@@ -536,9 +536,7 @@ fn run_scan(
             let root_info = daemon_command_at(connection.address, "SCAN_ROOT_INFO",
                 &connection.token, Duration::from_secs(3))?;
             let entry = completion.verify_root(&root_info)?;
-            let directory = app.path().app_data_dir()
-                .map_err(|e| format!("Cannot locate the app data directory: {e}"))?;
-            scan_history::record(&directory, entry)
+            scan_history::record(&history_directory(&app)?, entry)
         });
         match recorded {
             Ok(recorded) => scan_history::note_comparison(generation, recorded.previous),
@@ -553,6 +551,24 @@ fn run_scan(
         Err("Scan cancelled".into())
     } else {
         result
+    }
+}
+
+/// Where scan history lives. Debug builds never share it with an installed
+/// release: if one still carries the release identifier (for example a plain
+/// `tauri dev`), it uses a sibling `<identifier>.dev` directory instead.
+fn history_directory(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+    let directory = app.path().app_data_dir()
+        .map_err(|e| format!("Cannot locate the app data directory: {e}"))?;
+    Ok(data_directory_for_build(directory, cfg!(debug_assertions)))
+}
+
+fn data_directory_for_build(directory: std::path::PathBuf, debug_build: bool) -> std::path::PathBuf {
+    match directory.file_name().and_then(|name| name.to_str()) {
+        Some(name) if debug_build && !name.ends_with(".dev") => {
+            directory.with_file_name(format!("{name}.dev"))
+        }
+        _ => directory,
     }
 }
 
@@ -985,6 +1001,22 @@ mod tests {
         drop(ScanRegistration("current".into()));
         assert!(ACTIVE_SCAN.lock().unwrap().is_some());
         drop(ScanRegistration("next".into()));
+    }
+
+    #[test]
+    fn debug_builds_never_share_the_release_history_directory() {
+        let release = std::path::PathBuf::from("/data/com.mathcuber.socketsweep");
+        assert_eq!(data_directory_for_build(release.clone(), false), release);
+        assert_eq!(
+            data_directory_for_build(release, true),
+            std::path::PathBuf::from("/data/com.mathcuber.socketsweep.dev")
+        );
+        // The dev configuration already has its own identifier.
+        let dev = std::path::PathBuf::from("/data/com.mathcuber.socketsweep.dev");
+        assert_eq!(data_directory_for_build(dev.clone(), true), dev);
+        let config: serde_json::Value = serde_json::from_str(include_str!("../tauri.dev.conf.json")).unwrap();
+        let release_config: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(config["identifier"], format!("{}.dev", release_config["identifier"].as_str().unwrap()));
     }
 
     #[test]
