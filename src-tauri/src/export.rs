@@ -519,13 +519,21 @@ mod tests {
     }
 
     fn temp_dir(label: &str) -> PathBuf {
+        // Tests run in parallel and macOS clocks tick in microseconds, so a
+        // timestamp alone can repeat: two tests then shared one directory and
+        // one's cleanup deleted the other's files. A counter makes the name
+        // unique, and create_dir fails rather than silently sharing.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let directory =
-            std::env::temp_dir().join(format!("socketsweep-export-{label}-{nanos}"));
-        std::fs::create_dir_all(&directory).unwrap();
+        let unique = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let directory = std::env::temp_dir().join(format!(
+            "socketsweep-export-{label}-{}-{unique}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&directory).unwrap();
         directory
     }
 
