@@ -43,6 +43,7 @@ class ParallelScanTests(unittest.TestCase):
     def test_results_precede_completion_and_cancel_never_enables_deletion(self): self.run_case("stream_cancel")
     def test_stream_staging_budget_fails_without_success(self): self.run_case("stream_budget")
     def test_stream_root_replacement_fails_without_success(self): self.run_case("stream_root")
+    def test_names_listed_twice_are_emitted_and_counted_once(self): self.run_case("repeated_names")
 
 
 class ParallelProtocolTests(DaemonHarness):

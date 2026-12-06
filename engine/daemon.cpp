@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 #include <set>
+#include <unordered_set>
 #include <limits>
 #if defined(__linux__)
 #include <linux/fs.h>
@@ -200,6 +201,22 @@ struct ScanStats {
     std::set<std::pair<dev_t, ino_t>> seen;
 };
 
+// Tests replace readdir to feed listings a real filesystem cannot produce.
+#ifndef SOCKETSWEEP_READDIR
+#define SOCKETSWEEP_READDIR ::readdir
+#endif
+
+// One directory cannot hold two entries with the same name, but some
+// filesystems still list one twice in a single pass (Qualcomm VFAT firmware
+// mounts repeat regdb.bin, #217). Drop later repeats before they are stat'ed,
+// emitted or counted; the host rejects duplicate siblings as corrupt. The set
+// lives only while its directory is listed.
+class ListedNames {
+    std::unordered_set<std::string> names_;
+public:
+    bool first(const char* name) { return names_.emplace(name).second; }
+};
+
 // ── JSON helpers ────────────────────────────────────────────────────────────
 template <typename Output>
 static void json_escape_into(Output& out, const std::string& s) {
@@ -338,10 +355,11 @@ static FileNode scan(const std::string& path, const std::string& name,
     }
 
     struct dirent* ent;
+    ListedNames listed;
     while (true) {
         if (output && !output->alive()) break;
         errno = 0;
-        ent = ::readdir(dir);
+        ent = SOCKETSWEEP_READDIR(dir);
         if (!ent) {
             if (output && errno != 0) {
                 ++st.errors;
@@ -353,6 +371,7 @@ static FileNode scan(const std::string& path, const std::string& name,
             if (ent->d_name[1] == '\0') continue;
             if (ent->d_name[1] == '.' && ent->d_name[2] == '\0') continue;
         }
+        if (!listed.first(ent->d_name)) { ++st.skipped; continue; }
 
         #ifdef DT_LNK
         if (ent->d_type == DT_LNK) continue;

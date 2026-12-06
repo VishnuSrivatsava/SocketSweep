@@ -1,3 +1,4 @@
+#include <atomic>
 #include <cerrno>
 #include <cstdio>
 #include <filesystem>
@@ -18,6 +19,31 @@ static int create_thread(pthread_t* thread, const pthread_attr_t* attr,
     if (fail_after >= 0 && create_calls++ >= fail_after) return EAGAIN;
     return pthread_create(thread, attr, entry, context);
 }
+// Some filesystems list one name twice in a single pass (#217). When enabled,
+// every entry whose name starts with "dup" is returned a second time. Each
+// worker thread lists one directory at a time, so per-thread state suffices.
+#include <dirent.h>
+#include <cstring>
+static std::atomic<bool> repeat_dup_entries{false};
+static dirent* repeating_readdir(DIR* dir) {
+    thread_local DIR* pending_dir = nullptr;
+    thread_local dirent repeated;
+    if (pending_dir == dir) { pending_dir = nullptr; return &repeated; }
+    dirent* entry = ::readdir(dir);
+    if (entry && repeat_dup_entries && std::strncmp(entry->d_name, "dup", 3) == 0) {
+        // Copy only the fields the scanners read: Linux records can be
+        // shorter than sizeof(dirent), so a whole-struct copy could over-read.
+        std::memset(&repeated, 0, sizeof(repeated));
+        repeated.d_ino = entry->d_ino;
+#ifdef DT_LNK
+        repeated.d_type = entry->d_type;
+#endif
+        std::snprintf(repeated.d_name, sizeof(repeated.d_name), "%s", entry->d_name);
+        pending_dir = dir;
+    }
+    return entry;
+}
+#define SOCKETSWEEP_READDIR repeating_readdir
 #define SOCKETSWEEP_SCAN_CHECKPOINT scan_checkpoint
 #define SOCKETSWEEP_SCAN_CREATE_THREAD create_thread
 #define main daemon_main
@@ -307,6 +333,69 @@ static void stream_limits_and_root_replacement(bool replace) {
     require(wire.find("\"type\":\"error\"") != std::string::npos, "missing stream failure");
     require(wire.find("\"type\":\"done\"") == std::string::npos, "failed stream reported success");
 }
+static size_t occurrences(const std::string& haystack, const std::string& needle) {
+    size_t count = 0;
+    for (size_t at = haystack.find(needle); at != std::string::npos; at = haystack.find(needle, at + 1)) ++count;
+    return count;
+}
+// #217: a name listed twice in one directory is emitted and counted once by
+// every scanner. Repeats count as skipped. A second name for the same inode is
+// a different entry and keeps the existing per-mode rules.
+static void repeated_names() {
+    Fixture fixture;
+    fixture.dir("root");
+    fixture.file("root/dup-file", 19348);
+    fixture.dir("root/dup-dir");
+    fixture.file("root/dup-dir/inner", 5);
+    fixture.file("root/plain", 3);
+    require(::link((fixture.path + "/root/dup-file").c_str(),
+                   (fixture.path + "/root/hard").c_str()) == 0, "hard link creation failed");
+    const auto path = fixture.path + "/root";
+    repeat_dup_entries = true;
+
+    // Normal mode: hard links are separate entries; only the repeats are dropped.
+    g_read_only = false;
+    ScanStats stats;
+    FileNode tree = scan(path, "root", stats, 0);
+    Entries entries;
+    flatten(tree, entries); // fails on a duplicate path
+    require(stats.files == 4 && stats.dirs == 2 && stats.skipped == 2 && stats.errors == 0,
+            "serial scan counted a repeated name");
+    require(stats.total_size == 19348 * 2 + 5 + 3, "serial scan size includes a repeat");
+    for (int workers : {1, 4}) {
+        auto actual = run(path, workers);
+        same(actual, tree, stats);
+        auto streamed = run(path, workers, true);
+        require(streamed.stats.files == stats.files && streamed.stats.dirs == stats.dirs &&
+                streamed.stats.total_size == stats.total_size && streamed.stats.skipped == stats.skipped,
+                "stream scan counted a repeated name");
+    }
+
+    // The full stream reaches the wire once per name and completes.
+    int sockets[2];
+    require(::socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0, "socketpair failed");
+    safe_delete::Fd writer(sockets[0]), reader(sockets[1]);
+    std::string wire;
+    std::thread drain([&] { char bytes[4096]; ssize_t size; while ((size = ::recv(reader.get(), bytes, sizeof(bytes), 0)) > 0) wire.append(bytes, size); });
+    stream_scan::handle(writer.get(), path, false);
+    writer.reset(); drain.join();
+    require(occurrences(wire, "\"name\":\"dup-file\"") == 1, "repeated file streamed twice");
+    require(occurrences(wire, "\"name\":\"dup-dir\"") == 1, "repeated directory streamed twice");
+    require(occurrences(wire, "\"name\":\"inner\"") == 1, "repeated directory traversed twice");
+    require(wire.find("\"type\":\"done\"") != std::string::npos, "stream with repeats did not complete");
+
+    // Root read-only mode: the repeat is dropped by name, and the hard link
+    // is still skipped by the scan-wide inode rule.
+    g_read_only = true;
+    ScanStats root_stats;
+    FileNode root_tree = scan(path, "root", root_stats, 0);
+    Entries root_entries;
+    flatten(root_tree, root_entries);
+    require(root_stats.files == 3 && root_stats.dirs == 2 && root_stats.skipped == 3 &&
+            root_stats.total_size == 19348 + 5 + 3, "root scan counted a repeated name or hard link twice");
+    g_read_only = false;
+    repeat_dup_entries = false;
+}
 int main(int argc, char** argv) {
     require(argc == 2, "test case required");
     const std::string test = argv[1];
@@ -320,5 +409,6 @@ int main(int argc, char** argv) {
     else if (test == "stream_cancel") stream_cancel();
     else if (test == "stream_budget") stream_limits_and_root_replacement(false);
     else if (test == "stream_root") stream_limits_and_root_replacement(true);
+    else if (test == "repeated_names") repeated_names();
     else require(false, "unknown test case");
 }

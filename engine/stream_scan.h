@@ -61,9 +61,10 @@ class Pool {
                 return true;
             }
         } staging{staged_bytes_};
+        ListedNames listed;
         while (output_.alive()) {
             errno = 0;
-            const auto* entry = ::readdir(listing);
+            const auto* entry = SOCKETSWEEP_READDIR(listing);
             if (!entry) {
                 if (errno) {
                     ++stats.errors;
@@ -73,6 +74,7 @@ class Pool {
             }
             const std::string name = entry->d_name;
             if (name == "." || name == "..") continue;
+            if (!listed.first(entry->d_name)) { ++stats.skipped; continue; }
 #ifdef DT_LNK
             if (entry->d_type == DT_LNK) continue;
 #endif
@@ -167,6 +169,7 @@ public:
             }
             stats.files += workers_[i].stats.files; stats.dirs += workers_[i].stats.dirs;
             stats.total_size += workers_[i].stats.total_size; stats.errors += workers_[i].stats.errors;
+            stats.skipped += workers_[i].stats.skipped;
         }
         return count;
     }
