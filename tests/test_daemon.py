@@ -300,9 +300,13 @@ class DeletionRaceTests(unittest.TestCase):
         cls.build_dir.cleanup()
 
     def run_case(self, name):
-        result = subprocess.run([self.binary, name], capture_output=True, text=True, timeout=10)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        # The serial walk and the parallel workers must uphold the same rules.
+        for threads in ("1", "4"):
+            with self.subTest(threads=threads):
+                result = subprocess.run([self.binary, name, threads], capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_wide_tree_with_bounded_descriptors(self): self.run_case("wide")
     def test_parent_symlink_replacement_before_open(self): self.run_case("parent_symlink")
     def test_parent_replacement_after_open(self): self.run_case("parent_replaced")
     def test_directory_inode_replacement(self): self.run_case("directory_inode")
