@@ -9,6 +9,7 @@
   let readOnly = false;
   let scanRoot = "/fixture";
   let delayedZoom = true;
+  let slowDiscovery = false;
   let holdView = false;
   let releaseView;
   let failView = false;
@@ -128,7 +129,7 @@
     invoke: async (command, args = {}) => {
       calls.push({ command, args });
       if (command === "list_devices") {
-        await pause(50);
+        await pause(slowDiscovery ? 1400 : 50);
         if (discoveryError) throw discoveryDump;
         return listedDevices;
       }
@@ -341,6 +342,15 @@
       await waitFor(() => !document.querySelector("#btn-refresh-devices").disabled, "Refresh did not finish");
     };
     check(picker().value === "" && connect.disabled, "Multiple ready devices were selected implicitly");
+    // A cold ADB server answers after about three seconds; the picker says so.
+    slowDiscovery = true;
+    const deviceStatus = () => document.querySelector("#device-status").textContent;
+    document.querySelector("#btn-refresh-devices").click();
+    await waitFor(() => deviceStatus() === "Checking connected devices…", "Refresh did not show its checking status");
+    await waitFor(() => deviceStatus().startsWith("Still checking"), "Slow discovery did not explain the wait", 3000);
+    await waitFor(() => !document.querySelector("#btn-refresh-devices").disabled, "Slow refresh did not finish", 5000);
+    check(!deviceStatus().startsWith("Still checking") && deviceStatus() !== "Checking connected devices…", "Slow-check message outlived discovery");
+    slowDiscovery = false;
     check(document.querySelector('label[for="android-device"]'), "Picker lacks an accessible label");
     for (const serial of ["offline-phone", "locked-phone"]) {
       check([...picker().options].find(option => option.value === serial).disabled, "Unavailable device is selectable");

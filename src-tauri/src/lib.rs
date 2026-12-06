@@ -849,6 +849,12 @@ fn acknowledge_export_progress(export_id: String) -> Result<(), String> {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            if let Ok(adb) = get_bundled_binary(app.handle(), "adb") {
+                devices::start_server(adb);
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             check_adb,
             list_devices,

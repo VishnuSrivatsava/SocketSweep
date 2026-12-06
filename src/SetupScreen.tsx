@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import type { useDevices } from "./useDevices";
 import { deviceSelectionHint, deviceStateLabel } from "./devices";
 
@@ -25,6 +26,8 @@ function Spinner({ size = 20, className = "" }: { size?: number; className?: str
 
 // ── Setup Screen ────────────────────────────────────────────────────────────
 
+const SLOW_CHECK_MS = 1000;
+
 export function SetupScreen({ onConnect, loading, rootMode, onRootModeChange, rootPath, onRootPathChange, deviceSelection, lastError, onDismissError }: {
   onConnect: () => void;
   loading: boolean;
@@ -37,6 +40,14 @@ export function SetupScreen({ onConnect, loading, rootMode, onRootModeChange, ro
   onDismissError: () => void;
 }) {
   const { devices, serial, select, loading: refreshing, error, refresh, ready } = deviceSelection;
+  // A cold ADB server takes about three seconds to answer; say so instead of
+  // leaving the picker looking stuck.
+  const [slowCheck, setSlowCheck] = useState(false);
+  useEffect(() => {
+    if (!refreshing) { setSlowCheck(false); return; }
+    const timer = setTimeout(() => setSlowCheck(true), SLOW_CHECK_MS);
+    return () => clearTimeout(timer);
+  }, [refreshing]);
   return (
     <div className="flex-1 min-h-0 overflow-y-auto px-6 py-8" style={{ scrollbarGutter: "stable both-edges" }}>
       <div className="min-h-full flex flex-col items-center justify-center gap-8 animate-fade-in-up">
@@ -84,7 +95,7 @@ export function SetupScreen({ onConnect, loading, rootMode, onRootModeChange, ro
               </option>)}
             </select>
             <p id="device-status" role={error ? "alert" : "status"} className="text-xs leading-relaxed text-zinc-400">
-              {refreshing ? "Checking connected devices…" : error?.message ?? deviceSelectionHint(devices, serial)}
+              {refreshing ? (slowCheck ? "Still checking… ADB can take a few seconds to start after a restart." : "Checking connected devices…") : error?.message ?? deviceSelectionHint(devices, serial)}
             </p>
             {error && <details id="device-error-details" className="text-xs text-zinc-500">
               <summary className="cursor-pointer hover:text-zinc-300">Technical details</summary>
