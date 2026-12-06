@@ -96,15 +96,17 @@ class Pool {
         if (!listing) { ++stats.errors; return; }
         opened.release(); // fdopendir now owns it
         const int parent = ::dirfd(listing);
+        ListedNames listed;
         while (true) {
             errno = 0;
-            struct dirent* entry = ::readdir(listing);
+            struct dirent* entry = SOCKETSWEEP_READDIR(listing);
             if (!entry) {
                 if (errno != 0) ++stats.errors;
                 break;
             }
             const std::string name = entry->d_name;
             if (name == "." || name == "..") continue;
+            if (!listed.first(entry->d_name)) { ++stats.skipped; continue; }
             #ifdef DT_LNK
             if (entry->d_type == DT_LNK) continue;
             #endif
@@ -203,6 +205,7 @@ public:
             stats.dirs += workers_[i].stats.dirs;
             stats.total_size += workers_[i].stats.total_size;
             stats.errors += workers_[i].stats.errors;
+            stats.skipped += workers_[i].stats.skipped;
         }
         result.queue_peak = queue_peak_;
         aggregate(tree, result.sort_ns);
