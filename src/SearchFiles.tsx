@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { getSearchResults } from "./scanIpc";
 import { FILE_TYPE_LABELS } from "./fileTypeSummary";
 import type { FileType } from "./fileTypeSummary";
@@ -24,6 +24,7 @@ export function SearchFiles({ scope, folder, category, active = true, busy, onZo
 }) {
   const { serial, generation, revision, root_path, read_only, total_size } = scope;
   const [input, setInput] = useState("");
+  const lengthErrorId = useId();
   const [query, setQuery] = useState("");
   const tooLong = input.length > MAX_SEARCH_QUERY_BYTES || utf8.encode(input).length > MAX_SEARCH_QUERY_BYTES;
   const [selection, setSelection] = useState<{ scope: string; ids: Set<number> } | null>(null);
@@ -114,7 +115,7 @@ export function SearchFiles({ scope, folder, category, active = true, busy, onZo
       <div className="flex items-center gap-2">
         <input id="search-input" ref={searchInput} value={input} disabled={busy}
           aria-label="Search file and folder names" aria-invalid={tooLong}
-          aria-describedby={tooLong ? "search-length-error" : undefined}
+          aria-describedby={tooLong ? lengthErrorId : undefined}
           onChange={event => setInput(event.target.value)}
           placeholder={activeFolder ? "Search names in this folder" : "Search names in this scan"}
           className="min-w-0 flex-1 bg-zinc-900 border border-zinc-700 rounded px-3 py-1.5 text-sm text-zinc-200" />
@@ -123,7 +124,7 @@ export function SearchFiles({ scope, folder, category, active = true, busy, onZo
         {(input || query) && <button type="button" disabled={busy} onClick={clearSearch}
           className="shrink-0 text-xs text-accent-400 hover:underline disabled:text-zinc-600">Clear search</button>}
       </div>
-      <p id="search-length-error" role="status" className={tooLong ? "mt-2 text-xs text-red-400" : "sr-only"}>
+      <p id={lengthErrorId} role="status" className={tooLong ? "mt-2 text-xs text-red-400" : "sr-only"}>
         {tooLong ? `Search text is too long (maximum ${MAX_SEARCH_QUERY_BYTES} UTF-8 bytes).` : ""}
       </p>
     </form>}

@@ -1,5 +1,5 @@
 import type { SearchFolder } from "./searchResults";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { StorageMap } from "./StorageMap";
 import { formatBytes } from "./formatBytes";
 import type { ScanResponse } from "./scanView";
@@ -32,6 +32,7 @@ export function ResultScreen({
   onExport,
   busy,
   deviceSerial,
+  deviceLabel,
 }: {
   data: ScanResponse;
   onRescan: () => void;
@@ -40,7 +41,9 @@ export function ResultScreen({
   onExport: (nodeId: number, name: string, size: number) => void;
   busy: boolean;
   deviceSerial: string;
+  deviceLabel: string;
 }) {
+  const mapPanelId = useId();
   const [zoomId, setZoomId] = useState(data.root.id);
   const [expanded, setExpanded] = useState(() => new Set([data.root.id]));
   const [mode, setMode] = useState<"map" | "largest" | "types" | "search" | "apps">("map");
@@ -146,13 +149,16 @@ export function ResultScreen({
         </div>
       </header>
 
-      <p id="connected-device" className="px-4 pt-2 text-xs text-zinc-500 break-all">Device: <span className="font-mono">{deviceSerial}</span></p>
+      {/* One row on wide windows, so the tab strip does not cost the file list a line. */}
+      <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 px-4 pt-2 text-xs text-zinc-500">
+        <p id="connected-device" className="break-all">Device: {deviceLabel} · <span className="font-mono">{deviceSerial}</span></p>
+        <ScanHistory scope={data} />
+      </div>
       {data.read_only && (
         <div className="px-4 pt-2 text-xs text-accent-300">
           Root access · Read-only · Deletion disabled
         </div>
       )}
-      <ScanHistory scope={data} />
 
       {/* Stats row */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 px-4 py-2 shrink-0">
@@ -187,7 +193,7 @@ export function ResultScreen({
         {mode === "map" && (
           <button
             type="button"
-            aria-controls="storage-map-panel"
+            aria-controls={mapPanelId}
             aria-expanded={mapVisible}
             onClick={event => {
               if (mapVisible && mapPanel.current?.contains(document.activeElement)) {
@@ -212,7 +218,7 @@ export function ResultScreen({
       {mode === "apps" ? <AppUsage key={data.revision} scope={data} busy={busy} /> : mode === "types" ? <FileTypes scope={data} busy={busy} onZoom={onZoom} onNuke={onNuke} onExport={onExport} /> : mode === "largest" ? <LargestFiles scope={data} busy={busy} onZoom={onZoom} onNuke={onNuke} onExport={onExport} /> : mode === "map" && <div className={`flex-1 min-h-0 grid gap-3 px-4 pb-3 ${mapVisible
         ? "grid-rows-[7rem_minmax(0,1fr)] md:grid-rows-1 md:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]"
         : "grid-cols-1 grid-rows-1"}`}>
-      <div id="storage-map-panel" ref={mapPanel} hidden={!mapVisible} className="min-h-0 min-w-0">
+      <div id={mapPanelId} ref={mapPanel} hidden={!mapVisible} className="min-h-0 min-w-0">
         {mapVisible && <StorageMap page={page} busy={busy} onZoom={onZoom} />}
       </div>
 

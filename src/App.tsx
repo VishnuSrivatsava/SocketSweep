@@ -1,13 +1,11 @@
 import { useState, useCallback } from "react";
-import { DeleteConfirmation } from "./DeleteConfirmation";
-import { ExportDialog } from "./ExportDialog";
 import { ToastContainer } from "./ToastContainer";
 import { useToasts } from "./useToasts";
 import { TerminalLog } from "./TerminalLog";
 import { appendLog, emptyLogHistory } from "./logHistory";
-import { ScanningScreen } from "./ScanningScreen";
 import { SetupScreen } from "./SetupScreen";
-import { ResultScreen } from "./ResultScreen";
+import { DeviceWorkspace } from "./DeviceWorkspace";
+import { WorkspaceTabs, workspacePanelId, workspaceTabId } from "./WorkspaceTabs";
 import { useScanSession } from "./useScanSession";
 import "./App.css";
 
@@ -18,63 +16,62 @@ function App() {
     const entry = `[${new Date().toLocaleTimeString()}] ${msg}`;
     setLogs(prev => appendLog(prev, entry));
   }, []);
-  const {
-    phase, deviceSelection, selectedSerial, rootMode, setRootMode, rootPath, setRootPath,
-    scanData, busy, statusText, scanProgress, cancelScan, cancelling, confirmDelete, lastError, dismissError,
-    handleConnect, handleRescan, handleDisconnect, handleNuke, executeDelete, cancelDelete,
-    exportState, exportCancelling, handleExport, handleCancelExport,
-  } = useScanSession(pushToast, addLog);
+  const session = useScanSession(pushToast, addLog);
+  const { workspaces, labels, statuses, activeSerial, lastError } = session;
+  const tabbed = workspaces.length > 0;
 
   return (
     <div className="h-screen flex flex-col bg-surface-0 overflow-hidden">
       <ToastContainer toasts={toasts} onDismiss={dismissToast} onRemove={removeToast} />
 
-      <div className="flex-1 flex flex-col min-h-0">
-        {(phase === "setup" || phase === "connecting") && (
-          <SetupScreen
-            onConnect={handleConnect}
-            loading={phase === "connecting"}
-            rootMode={rootMode}
-            onRootModeChange={setRootMode}
-            rootPath={rootPath}
-            onRootPathChange={setRootPath}
-            deviceSelection={deviceSelection}
-            lastError={lastError}
-            onDismissError={dismissError}
-          />
+      {tabbed && <WorkspaceTabs
+        active={activeSerial}
+        locked={session.locked}
+        onSelect={session.selectTab}
+        tabs={[
+          { serial: null, id: "setup", label: "Setup", working: session.connecting,
+            alert: lastError && activeSerial !== null ? `The last scan on ${lastError.device} did not finish` : null },
+          ...workspaces.map(workspace => {
+            const status = statuses[workspace.serial];
+            return { serial: workspace.serial, id: workspace.id, label: labels.get(workspace.serial) ?? workspace.model,
+              working: !status || status.phase !== "result" || status.busy, alert: null };
+          }),
+        ]}
+      />}
+
+      <div className="relative flex-1 min-h-0">
+        {activeSerial === null && (
+          <div id={workspacePanelId("setup")} role={tabbed ? "tabpanel" : undefined}
+            aria-labelledby={tabbed ? workspaceTabId("setup") : undefined} className="absolute inset-0 flex flex-col">
+            <SetupScreen
+              onConnect={session.handleConnect}
+              loading={session.connecting}
+              rootMode={session.rootMode}
+              onRootModeChange={session.setRootMode}
+              rootPath={session.rootPath}
+              onRootPathChange={session.setRootPath}
+              deviceSelection={session.deviceSelection}
+              connectedSerials={session.connectedSerials}
+              lastError={lastError}
+              onDismissError={session.dismissError}
+            />
+          </div>
         )}
-        {phase === "scanning" && <ScanningScreen statusText={statusText} progress={scanProgress} onCancel={cancelScan} cancelling={cancelling} />}
-        {phase === "result" && scanData && (
-          <ResultScreen
-            key={scanData.generation}
-            data={scanData}
-            deviceSerial={selectedSerial}
-            busy={busy}
-            onRescan={handleRescan}
-            onDisconnect={handleDisconnect}
-            onNuke={handleNuke}
-            onExport={handleExport}
+        {workspaces.map(workspace => (
+          <DeviceWorkspace
+            key={workspace.id}
+            spec={workspace}
+            label={labels.get(workspace.serial) ?? workspace.model}
+            active={activeSerial === workspace.serial}
+            pushToast={pushToast}
+            addLog={addLog}
+            onEnded={session.handleEnded}
+            onStatus={session.handleStatus}
           />
-        )}
+        ))}
       </div>
 
       <TerminalLog history={logs} />
-
-      {confirmDelete && <DeleteConfirmation
-        path={confirmDelete.path}
-        trigger={confirmDelete.trigger}
-        onCancel={cancelDelete}
-        onConfirm={executeDelete}
-      />}
-      {exportState && <ExportDialog
-        name={exportState.name}
-        size={exportState.size}
-        stage={exportState.stage}
-        bytesCopied={exportState.bytesCopied}
-        totalBytes={exportState.totalBytes}
-        cancelling={exportCancelling}
-        onCancel={handleCancelExport}
-      />}
     </div>
   );
 }

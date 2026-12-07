@@ -163,7 +163,7 @@ def main():
             import { build } from 'vite';
             await build({ logLevel: 'error', define: { 'process.env.NODE_ENV': '"development"' }, build: {
                 outDir: process.argv[1], emptyOutDir: false,
-                rollupOptions: { input: 'tests/device_discovery_fixture.html' },
+                rollupOptions: { input: ['tests/device_discovery_fixture.html', 'tests/device_workspaces_fixture.html'] },
             }});
         """, str(work / 'site')], cwd=REPO, check=True, timeout=60)
         activity = HttpActivity()
@@ -180,7 +180,7 @@ def main():
                     f'--user-data-dir={work / "profile"}', f'http://127.0.0.1:{server.server_port}/tests/device_discovery_fixture.html'],
                     stdout=log, stderr=log, start_new_session=True)
                 try:
-                    for expected in ('device-discovery', 'folder-expansion', 'scan-ui', 'toast-lifecycle', 'log-history'):
+                    for expected in ('device-discovery', 'folder-expansion', 'scan-ui', 'toast-lifecycle', 'log-history', 'device-workspaces'):
                         value = wait_for_report(reports, process, expected)
                         print(json.dumps(value, indent=2), flush=True)
                         if value.get('fixture') != expected or not value['passed']:

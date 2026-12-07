@@ -29,6 +29,7 @@ const report = async (passed, error) => {
   root.unmount();
   await fetch("/report", { method: "POST", body: JSON.stringify({ fixture: "log-history", passed, error, metrics,
     checks: passed ? ["bounded replay rows", "latest chronological entries", "visible discard notice", "long-message text budget", "truncation marker", "escaped diagnostic text", "fresh shutdown/error retained"] : undefined }) });
+  if (passed) location.replace("/tests/device_workspaces_fixture.html");
 };
 
 void (async () => {

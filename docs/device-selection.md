@@ -38,7 +38,34 @@ list in Rust before pushing or launching the daemon. If it vanished after the
 displayed snapshot, startup fails; there is no first-device fallback. If it
 vanishes after that check, subsequent `-s` commands still target only that serial
 and fail normally. A model label is display text, never a connection identifier.
-Results show the serial that was selected for their session.
+Results show the model and serial that was selected for their session.
+
+## Several phones
+
+Each connected phone has its own tab beside **Setup**. A tab is titled with
+the phone's model; phones of the same model add the last four characters of
+their serial, or the whole serial if those match too. A phone without a model
+is shown as "Android device". A spinner marks a tab that is scanning or busy.
+
+Connecting opens the phone's tab and starts its scan. If you have moved to
+another tab while it connected, the new tab opens in the background. In the
+picker, a phone that already has a tab reads **Connected** and cannot be
+chosen; if it is still selected, Connect stays disabled until you choose
+another phone. Discovery runs whenever the Setup tab is shown.
+
+Tabs that are not on screen stay loaded. Their view, zoom, page and scroll
+position are kept, and they do not query the phone again when shown. A hidden
+tab cannot be clicked, focused or read by assistive technology. While a
+delete confirmation or a file transfer is open, the other tabs are disabled;
+leaving a tab withdraws a confirmation that was still loading.
+
+Each tab's requests name its own serial and scan, so one phone's actions never
+reach another. A failed scan or delete stops only that phone's session and
+closes its tab. If that tab was on screen, Setup opens and shows the failure
+with the phone's name; otherwise you stay where you are and the Setup tab
+shows a red dot until you open it. Toasts start with the phone's tab title and
+log lines with its serial. Use the arrow keys, Home and End to move between
+tabs.
 
 ## Ownership and bounds
 
