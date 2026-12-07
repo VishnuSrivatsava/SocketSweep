@@ -19,7 +19,17 @@ limited to 4,096 UTF-16 code units using the shared diagnostic-text bound, and
 collapsed under **Technical details**. Expanded details scroll within a bounded
 panel instead of filling the setup screen.
 
-Discovery runs on entering setup and on Refresh, without background polling.
+Discovery runs on entering setup, on Refresh, and when ADB reports that its
+device list changed (plug-in, unplug, authorization), without background
+polling. One `adb track-devices` client runs while the app is open. Its
+messages carry no device data: a change that differs from the previous list
+re-runs the normal `devices -l` discovery, so readiness always comes from a
+fresh list. The watcher's opening snapshot is a baseline, not a change, and
+bursts within 250 ms become one discovery. A change during a pending discovery
+runs one more discovery after it, so an older in-flight result is never final.
+If the watcher ends, for example because another tool restarted the ADB
+server, it is not restarted in a loop that could keep killing another adb
+version's server. The next successful discovery, such as Refresh, re-arms it.
 Repeated requests from that setup hook share one pending `list_devices` call,
 including development StrictMode's effect replay. Once it settles, Refresh
 starts a new command; completed device lists are never reused as a cache.

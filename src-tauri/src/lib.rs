@@ -25,6 +25,7 @@ mod scan_stream;
 mod scan_store;
 mod scan_history;
 mod session;
+mod device_watch;
 mod devices;
 use export::ExportProgress;
 use std::process::Command;
@@ -329,7 +330,19 @@ fn check_adb(app: tauri::AppHandle) -> Result<String, String> {
 
 #[tauri::command(async)]
 fn list_devices(app: tauri::AppHandle) -> Result<Vec<devices::Device>, String> {
-    devices::list(&get_bundled_binary(&app, "adb")?)
+    let adb = get_bundled_binary(&app, "adb")?;
+    let listed = devices::list(&adb)?;
+    // A watcher that ended (for example after an ADB server restart) resumes
+    // only after a discovery succeeds, never in a background retry loop.
+    device_watch::ensure_watching(&adb);
+    Ok(listed)
+}
+
+/// Sends a message on `on_change` whenever ADB's device list changes.
+#[tauri::command(async)]
+fn watch_devices(app: tauri::AppHandle, on_change: Channel<()>) -> Result<(), String> {
+    device_watch::watch(&get_bundled_binary(&app, "adb")?, on_change);
+    Ok(())
 }
 
 #[tauri::command(async)]
@@ -858,6 +871,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             check_adb,
             list_devices,
+            watch_devices,
             init_daemon,
             run_scan,
             cancel_scan,
@@ -880,6 +894,7 @@ pub fn run() {
         .expect("error while building tauri application")
         .run(|_, event| {
             if matches!(event, tauri::RunEvent::Exit) {
+                device_watch::stop();
                 if let Ok(active) = ACTIVE_SCAN.lock() {
                     if let Some(scan) = active.as_ref() {
                         scan.cancelled.store(true, Ordering::SeqCst);

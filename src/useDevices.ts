@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { deviceDiscoveryMessage, parseDeviceList, preserveDeviceSelection } from "./devices";
 import { boundDiagnostic } from "./logHistory";
 import type { AndroidDevice } from "./devices";
+
+type DiscoverySource = "setup" | "refresh" | "change";
+
+const CHANGE_SETTLE_MS = 250;
 
 export function useDevices(enabled: boolean, addLog: (message: string) => void) {
   const [devices, setDevices] = useState<AndroidDevice[]>([]);
@@ -12,7 +16,10 @@ export function useDevices(enabled: boolean, addLog: (message: string) => void) 
   const request = useRef(0);
   const pending = useRef<Promise<AndroidDevice[]> | null>(null);
   const completed = useRef<{ id: number; started: number; finished: number; label: string } | null>(null);
-  const discover = useCallback(async (source: "setup" | "refresh") => {
+  const enabledRef = useRef(enabled);
+  const changeQueued = useRef(false);
+  const discoverRef = useRef<(source: DiscoverySource) => Promise<void>>(async () => {});
+  const discover = useCallback(async (source: DiscoverySource) => {
     const id = ++request.current;
     const started = performance.now();
     let outcome = "failed";
@@ -23,7 +30,14 @@ export function useDevices(enabled: boolean, addLog: (message: string) => void) 
       // Share only that in-flight command; settled lists are never cached.
       const result = await (pending.current ??= invoke<unknown>("list_devices")
         .then(parseDeviceList)
-        .finally(() => { pending.current = null; }));
+        .finally(() => {
+          pending.current = null;
+          // A device change during this command may not be in its result.
+          if (changeQueued.current) {
+            changeQueued.current = false;
+            if (enabledRef.current) setTimeout(() => void discoverRef.current("change"), 0);
+          }
+        }));
       if (id !== request.current) return;
       outcome = `${result.filter(device => device.state === "device").length} ready of ${result.length}`;
       setDevices(result);
@@ -48,6 +62,28 @@ export function useDevices(enabled: boolean, addLog: (message: string) => void) 
     const pickerMs = Math.round(performance.now() - timing.finished);
     addLog(`[ADB] Discovery (${timing.label}): response ${requestMs} ms, picker effect ${pickerMs} ms.`);
   }, [enabled, loading, devices, addLog]);
+  useEffect(() => { discoverRef.current = discover; }, [discover]);
+  useEffect(() => { enabledRef.current = enabled; }, [enabled]);
+  // ADB reports device-list changes (plug-in, authorization, unplug). Each one
+  // re-runs normal discovery; bursts collapse into one follow-up command.
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const channel = new Channel<null>(() => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        if (!enabledRef.current) return;
+        if (pending.current) changeQueued.current = true;
+        else void discoverRef.current("change");
+      }, CHANGE_SETTLE_MS);
+    });
+    invoke("watch_devices", { onChange: channel }).catch(() => {
+      // Refresh still works; automatic updates are a convenience.
+    });
+    return () => {
+      clearTimeout(timer);
+      channel.onmessage = () => {};
+    };
+  }, []);
   useEffect(() => {
     if (!enabled) return;
     void discover("setup");
