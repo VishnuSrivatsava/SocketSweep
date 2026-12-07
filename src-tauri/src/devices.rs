@@ -49,7 +49,7 @@ fn start_server_with(start: impl FnOnce() + Send + 'static) {
 
 /// Waits for a launch-time start, so discovery never races a second launch.
 /// The start is bounded by the ADB command timeout.
-fn wait_for_server_start() {
+pub(super) fn wait_for_server_start() {
     let starting = SERVER_STARTING.0.lock().unwrap_or_else(PoisonError::into_inner);
     drop(SERVER_STARTING.1.wait_while(starting, |starting| *starting).unwrap_or_else(PoisonError::into_inner));
 }

@@ -55,6 +55,9 @@
   let activeDevice = null;
   const scanRecords = [];
   let callbacks = 0;
+  const registeredCallbacks = new Map();
+  let deviceWatch = null;
+  let deviceChangeIndex = 0;
   let rootChildren;
   let folderChildren;
   const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -124,14 +127,22 @@
     };
   };
   window.__TAURI_INTERNALS__ = {
-    transformCallback: () => ++callbacks,
-    unregisterCallback: () => {},
+    transformCallback: callback => {
+      registeredCallbacks.set(++callbacks, callback);
+      return callbacks;
+    },
+    unregisterCallback: id => registeredCallbacks.delete(id),
     invoke: async (command, args = {}) => {
       calls.push({ command, args });
       if (command === "list_devices") {
         await pause(slowDiscovery ? 1400 : 50);
         if (discoveryError) throw discoveryDump;
         return listedDevices;
+      }
+      if (command === "watch_devices") {
+        deviceWatch = args.onChange.id;
+        deviceChangeIndex = 0;
+        return null;
       }
       if (command === "check_adb") return "Mock ADB " + "x".repeat(20000);
       if (command === "init_daemon") {
@@ -351,6 +362,33 @@
     await waitFor(() => !document.querySelector("#btn-refresh-devices").disabled, "Slow refresh did not finish", 5000);
     check(!deviceStatus().startsWith("Still checking") && deviceStatus() !== "Checking connected devices…", "Slow-check message outlived discovery");
     slowDiscovery = false;
+    // ADB device-list changes re-run discovery without pressing Refresh.
+    check(deviceWatch !== null, "Picker did not subscribe to device changes");
+    const discoveries = () => calls.filter(call => call.command === "list_devices").length;
+    const settle = () => pause(700);
+    const deviceChange = () => registeredCallbacks.get(deviceWatch)({ index: deviceChangeIndex++, message: null });
+    const hasOption = serial => [...picker().options].some(option => option.value === serial);
+    const newPhone = { serial: "phone-new", state: "device", model: "Plugged In" };
+    let discoveryCount = discoveries();
+    listedDevices = [...readyDevices, newPhone];
+    deviceChange();
+    await waitFor(() => hasOption("phone-new"), "Plugged-in device did not appear without Refresh");
+    await settle();
+    check(discoveries() === discoveryCount + 1, "One device change did not run exactly one discovery");
+    discoveryCount = discoveries();
+    deviceChange(); deviceChange(); deviceChange();
+    await settle();
+    check(discoveries() === discoveryCount + 1, "A burst of device changes was not coalesced");
+    // A change during an in-flight discovery must not reuse that older result.
+    slowDiscovery = true;
+    discoveryCount = discoveries();
+    deviceChange();
+    await waitFor(() => discoveries() === discoveryCount + 1, "Device change did not start discovery");
+    listedDevices = readyDevices;
+    deviceChange();
+    await waitFor(() => discoveries() === discoveryCount + 2, "Change during discovery was dropped", 5000);
+    slowDiscovery = false;
+    await waitFor(() => !hasOption("phone-new") && !document.querySelector("#btn-refresh-devices").disabled, "Picker kept a stale in-flight device list", 5000);
     check(document.querySelector('label[for="android-device"]'), "Picker lacks an accessible label");
     for (const serial of ["offline-phone", "locked-phone"]) {
       check([...picker().options].find(option => option.value === serial).disabled, "Unavailable device is selectable");
