@@ -236,3 +236,45 @@ ignore or replacement crate was added. These remain open under #63.
 
 SocketSweep's capability configuration contains no remote URL patterns.
 Its restrictive local CSP and existing capability declarations are retained.
+
+## GTK 0.19 framework update — 7 December
+
+Tauri 2.13.0, wry 0.58.2 and tao 0.38.0 require `gtk` ^0.19, the change #63
+was waiting for. Updating them (with `tauri-build`, `tauri-plugin-dialog` 2.9.0
+and the matching `@tauri-apps/api` 2.13.0 / CLI 2.13.0) moves the Linux stack
+to GTK 0.19 and GLib 0.22.11. `glib-macros` and `gtk3-macros` 0.19+ no longer
+depend on `proc-macro-error`. No advisory ignore, override or `[patch]` was
+added. The new GTK crates require Rust 1.92 and the dialog plugin 1.94, which
+is now the documented minimum.
+
+The same audit also reported two new vulnerability entries in the existing
+lockfile, both with compatible patch releases: `cookie` 0.18.1
+([RUSTSEC-2026-0594](https://rustsec.org/advisories/RUSTSEC-2026-0594.html)) and
+`url` 2.5.8 ([RUSTSEC-2026-0592](https://rustsec.org/advisories/RUSTSEC-2026-0592.html)).
+They were updated to 0.18.3 and 2.5.9, and the yanked `pin-project-lite`
+0.2.17 to 0.2.19.
+
+cargo-audit 0.23.0, RustSec database commit
+`3a86700e3c0ed76e899ac8ca1463a30e62f99d15` (1,617 advisories), no ignores or
+filters:
+
+| cargo-audit category | Before | After |
+| --- | --- | --- |
+| Vulnerability entries | 2 (cookie, url) | 0 |
+| Unsoundness warnings | 1 (GLib 0.18.5) | 0 |
+| Unmaintained-package warnings | 2 (proc-macro-error, chrono) | 1 (chrono) |
+| Yanked packages | 1 (pin-project-lite) | 0 |
+
+`chrono` is listed only as an optional `serde_with` dependency;
+`cargo tree -i chrono --target all -e all` shows it is not compiled into the
+app. It needs no change here.
+
+npm: on the previous lockfile, `npm audit` reported `cross-spawn` 7.0.6
+(critical) and `minimatch` 11.0.5 (high), both pulled in by ESLint as
+development tooling. `npm audit fix --package-lock-only --ignore-scripts`
+moved them to 7.1.2 and 11.0.10. Full and `--omit=dev` audits now report
+zero findings.
+
+Local macOS checks passed: lint, Node tests, the built-UI fixture, clippy with
+`-D warnings` and `cargo test`. CI builds and tests the Linux GTK/WebKit package.
+Results from running the app on Linux and on a phone are recorded in the PR.

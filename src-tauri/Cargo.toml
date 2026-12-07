@@ -5,7 +5,7 @@ description = "Android storage analyzer"
 authors = ["Vishnu Srivatsava <49309611+VishnuSrivatsava@users.noreply.github.com>"]
 license = "GPL-3.0"
 edition = "2021"
-rust-version = "1.90"
+rust-version = "1.94"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
