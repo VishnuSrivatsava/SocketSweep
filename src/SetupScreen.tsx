@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import type { useDevices } from "./useDevices";
+import type { LastFailure } from "./useScanSession";
 import { deviceSelectionHint, deviceStateLabel } from "./devices";
+import { Spinner } from "./Icons";
 
 // ── Icons (inline SVG) ──────────────────────────────────────────────────────
 
@@ -15,20 +17,11 @@ function IconUsb() {
   );
 }
 
-function Spinner({ size = 20, className = "" }: { size?: number; className?: string }) {
-  return (
-    <svg className={`animate-spin ${className}`} width={size} height={size} viewBox="0 0 24 24" fill="none">
-      <circle cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="2.5" opacity="0.2"/>
-      <path d="M12 2a10 10 0 019.95 9" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round"/>
-    </svg>
-  );
-}
-
 // ── Setup Screen ────────────────────────────────────────────────────────────
 
 const SLOW_CHECK_MS = 1000;
 
-export function SetupScreen({ onConnect, loading, rootMode, onRootModeChange, rootPath, onRootPathChange, deviceSelection, lastError, onDismissError }: {
+export function SetupScreen({ onConnect, loading, rootMode, onRootModeChange, rootPath, onRootPathChange, deviceSelection, connectedSerials, lastError, onDismissError }: {
   onConnect: () => void;
   loading: boolean;
   rootMode: boolean;
@@ -36,10 +29,13 @@ export function SetupScreen({ onConnect, loading, rootMode, onRootModeChange, ro
   rootPath: string;
   onRootPathChange: (path: string) => void;
   deviceSelection: ReturnType<typeof useDevices>;
-  lastError: string | null;
+  /** Phones that already have a tab. Each phone connects once. */
+  connectedSerials: ReadonlySet<string>;
+  lastError: LastFailure | null;
   onDismissError: () => void;
 }) {
   const { devices, serial, select, loading: refreshing, error, refresh, ready } = deviceSelection;
+  const alreadyConnected = connectedSerials.has(serial);
   // A cold ADB server takes about three seconds to answer; say so instead of
   // leaving the picker looking stuck.
   const [slowCheck, setSlowCheck] = useState(false);
@@ -90,12 +86,15 @@ export function SetupScreen({ onConnect, loading, rootMode, onRootModeChange, ro
               <option value="" disabled>Choose a device</option>
               {serial && !devices.some(device => device.serial === serial) &&
                 <option value={serial} disabled>{serial} · {refreshing ? "Checking…" : error ? "Status unavailable" : "Disconnected"}</option>}
-              {devices.map(device => <option key={device.serial} value={device.serial} disabled={device.state !== "device"}>
-                {device.model ? `${device.model} · ` : ""}{device.serial} · {deviceStateLabel(device.state)}
+              {devices.map(device => <option key={device.serial} value={device.serial}
+                disabled={device.state !== "device" || connectedSerials.has(device.serial)}>
+                {device.model ? `${device.model} · ` : ""}{device.serial} · {connectedSerials.has(device.serial) ? "Connected" : deviceStateLabel(device.state)}
               </option>)}
             </select>
             <p id="device-status" role={error ? "alert" : "status"} className="text-xs leading-relaxed text-zinc-400">
-              {refreshing ? (slowCheck ? "Still checking… ADB can take a few seconds to start after a restart." : "Checking connected devices…") : error?.message ?? deviceSelectionHint(devices, serial)}
+              {refreshing ? (slowCheck ? "Still checking… ADB can take a few seconds to start after a restart." : "Checking connected devices…") : error?.message ?? (alreadyConnected
+                ? "This phone is connected. Open its tab above, or choose another phone."
+                : deviceSelectionHint(devices, serial))}
             </p>
             {error && <details id="device-error-details" className="text-xs text-zinc-500">
               <summary className="cursor-pointer hover:text-zinc-300">Technical details</summary>
@@ -137,14 +136,14 @@ export function SetupScreen({ onConnect, loading, rootMode, onRootModeChange, ro
           {lastError && !loading && (
             <div id="last-scan-error" role="alert" className="w-full rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-xs leading-relaxed">
               <div className="flex items-start justify-between gap-3">
-                <p className="font-semibold text-red-300">The last scan did not finish</p>
+                <p className="font-semibold text-red-300">The last scan on {lastError.device} did not finish</p>
                 <button type="button" id="btn-dismiss-error" onClick={onDismissError}
                   className="shrink-0 text-zinc-400 hover:text-zinc-200">Dismiss</button>
               </div>
-              <p className="mt-1 break-words text-zinc-300">{lastError.split("\n", 1)[0]}</p>
-              {lastError.includes("\n") && <details className="mt-2 text-zinc-500">
+              <p className="mt-1 break-words text-zinc-300">{lastError.message.split("\n", 1)[0]}</p>
+              {lastError.message.includes("\n") && <details className="mt-2 text-zinc-500">
                 <summary className="cursor-pointer hover:text-zinc-300">Technical details</summary>
-                <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-lg border border-zinc-800 bg-zinc-900 p-3 font-mono">{lastError}</pre>
+                <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-lg border border-zinc-800 bg-zinc-900 p-3 font-mono">{lastError.message}</pre>
               </details>}
             </div>
           )}
@@ -152,11 +151,11 @@ export function SetupScreen({ onConnect, loading, rootMode, onRootModeChange, ro
           <button
             id="btn-connect"
             onClick={onConnect}
-            disabled={loading || !ready}
+            disabled={loading || !ready || alreadyConnected}
             className={`
               group relative w-full flex justify-center px-8 py-3 rounded-xl font-semibold text-sm
               transition-all duration-300 cursor-pointer
-              ${loading || !ready
+              ${loading || !ready || alreadyConnected
                 ? "bg-zinc-800 text-zinc-500 cursor-wait"
                 : "bg-gradient-to-r from-accent-600 to-accent-500 text-white hover:from-accent-500 hover:to-accent-400 hover:shadow-lg hover:shadow-accent-500/20 hover:-translate-y-0.5"
               }

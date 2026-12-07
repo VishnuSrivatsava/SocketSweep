@@ -122,6 +122,11 @@ device that disappears stays selected and blocks connection; another phone is
 never substituted automatically. See [device selection](docs/device-selection.md)
 for behavior and manual checks.
 
+To scan several phones, open the **Setup** tab after connecting one, choose the
+next phone and connect it. Each phone gets its own tab with its own results,
+and switching tabs keeps each one's view, folder and scroll position. A phone
+that fails or is disconnected closes only its own tab.
+
 ### Optional: scan with root access
 
 This option is available starting with v1.2.0; v1.1.1 does not expose it.

@@ -1,0 +1,295 @@
+import { useState, useCallback, useEffect, useRef } from "react";
+import { invoke, Channel } from "@tauri-apps/api/core";
+import { deleteScanNode, getScanNode, exportScanFile, cancelExport } from "./scanIpc";
+import { confirmDaemonShutdown, stopDaemon } from "./daemonIpc";
+import { formatBytes } from "./formatBytes";
+import { sameScan } from "./scanView";
+import type { ScanResponse, NodeDetail } from "./scanView";
+import { parseExportProgress, classifyExportError } from "./exportTransfer";
+import type { ExportStage } from "./exportTransfer";
+import { useScanRequest } from "./useScanRequest";
+import type { Toast } from "./ToastContainer";
+
+export type PushToast = (message: string, type?: Toast["type"]) => void;
+
+/** What the controller learned at connect time. Fixed for the workspace's life. */
+export interface DeviceWorkspaceSpec {
+  id: number;
+  serial: string;
+  /** The model, or a generic name. Display text only, never an identifier. */
+  model: string;
+  scanPath: string;
+  rootMode: boolean;
+}
+
+export type WorkspacePhase = "scanning" | "result" | "ending";
+
+/** What the tab strip shows for a workspace it does not render. */
+export interface WorkspaceStatus {
+  phase: WorkspacePhase;
+  busy: boolean;
+  /** A confirmation or transfer dialog is open; switching tabs would hide it. */
+  locked: boolean;
+}
+
+/** One-line phase breakdown for the terminal log; null if the daemon predates #3. */
+const scanPhaseLog = (r: ScanResponse): string | null => {
+  if (r.traverse_ms === undefined) return null;
+  const kb = r.bytes_sent !== undefined ? `, ${(r.bytes_sent / 1024).toFixed(0)} KB sent` : "";
+  return `[SCAN] ${r.streamed ? "Stream timings (overlap): scan" : "Phases: traverse"} ${r.traverse_ms}ms · sort ${r.sort_ms}ms · serialize ${r.serialize_ms}ms · send ${r.send_ms}ms${kb}`;
+};
+
+const errorText = (err: unknown) => err instanceof Error ? err.message : String(err);
+
+/**
+ * One connected phone: its scans, results, deletion and export. Every request
+ * names this workspace's serial, and nothing here reads another phone's state,
+ * so a failure resets only this workspace.
+ */
+export function useDeviceWorkspace(
+  spec: DeviceWorkspaceSpec,
+  /** The tab's title, which can change as other phones connect. */
+  label: string,
+  active: boolean,
+  pushToast: PushToast,
+  addLog: (message: string) => void,
+  onEnded: (spec: DeviceWorkspaceSpec, label: string, failure: string | null) => void,
+) {
+  const { serial, scanPath, rootMode } = spec;
+  // Read when a message is shown, so a scan that started before another phone
+  // of the same model connected still names the right tab.
+  const labelRef = useRef(label);
+  useEffect(() => { labelRef.current = label; }, [label]);
+  const toast = useCallback<PushToast>((message, type) => pushToast(`${labelRef.current}: ${message}`, type), [pushToast]);
+  const log = useCallback((message: string) => addLog(`[${serial}] ${message}`), [addLog, serial]);
+  const [phase, setPhase] = useState<WorkspacePhase>("scanning");
+  const [statusText, setStatusText] = useState(`Scanning ${scanPath} …`);
+  const [scanData, setScanData] = useState<ScanResponse | null>(null);
+  const snapshot = useRef<ScanResponse | null>(null);
+  const [busy, setBusy] = useState(false);
+  // The first scan starts on mount, so the workspace begins with its guard held.
+  const actionPending = useRef(true);
+  const confirmationRequest = useRef(0);
+  const [confirmDelete, setConfirmDelete] = useState<(NodeDetail & { trigger: HTMLButtonElement }) | null>(null);
+  const activeRef = useRef(active);
+  const { scanProgress, cancelling, runScan, cancelScan } = useScanRequest(toast);
+
+  // A hidden workspace must not open a dialog. Leaving the tab withdraws any
+  // confirmation that is still being prepared.
+  useEffect(() => {
+    activeRef.current = active;
+    if (!active) {
+      confirmationRequest.current += 1;
+      setConfirmDelete(null);
+    }
+  }, [active]);
+
+  /** Stops this phone's session and hands the tab back. The guard stays held. */
+  const end = useCallback(async (failure: string | null) => {
+    actionPending.current = true;
+    snapshot.current = null;
+    confirmationRequest.current += 1;
+    setConfirmDelete(null);
+    setScanData(null);
+    setPhase("ending");
+    try { await stopDaemon(serial); } catch { /* keep the original failure */ }
+    onEnded(spec, labelRef.current, failure);
+  }, [serial, spec, onEnded]);
+
+  const scan = useCallback(async (path: string, rescan: boolean) => {
+    snapshot.current = null;
+    confirmationRequest.current += 1;
+    setConfirmDelete(null);
+    setPhase("scanning");
+    setStatusText(`${rescan ? "Re-scanning" : "Scanning"} ${path} …`);
+    log(rescan ? `[SCAN] Re-scanning ${path}...` : `[SCAN] Requesting ${path}${rootMode ? " with read-only root access" : ""}...`);
+    try {
+      const parsed = await runScan(serial, path);
+      snapshot.current = parsed;
+      setScanData(parsed);
+      setPhase("result");
+      log(`[SCAN] Complete! ${rescan ? "" : `${parsed.total_files} files, `}${parsed.scan_time_ms}ms.`);
+      const phases = scanPhaseLog(parsed);
+      if (phases) log(phases);
+      actionPending.current = false;
+    } catch (err: unknown) {
+      const message = errorText(err);
+      const cancelled = message === "Scan cancelled";
+      toast(message.split("\n", 1)[0], cancelled ? "info" : "error");
+      log(`${cancelled ? "[SCAN]" : "[ERROR]"} ${message}`);
+      // A failed generation is not an authoritative deletion root. End the
+      // session rather than offering actions backed by an invalid scan.
+      await end(cancelled ? null : message);
+    }
+  }, [serial, rootMode, runScan, toast, log, end]);
+
+  // StrictMode replays mount effects; the ref keeps this to one scan.
+  const started = useRef(false);
+  useEffect(() => {
+    if (started.current) return;
+    started.current = true;
+    void scan(scanPath, false);
+  }, [scan, scanPath]);
+
+  // ── Rescan ──────────────────────────────────────────────────────────────
+  const handleRescan = useCallback(() => {
+    const current = snapshot.current;
+    if (!current || actionPending.current) return;
+    actionPending.current = true;
+    void scan(current.root_path, true);
+  }, [scan]);
+
+  // ── Disconnect ──────────────────────────────────────────────────────────
+  const handleDisconnect = useCallback(async () => {
+    if (actionPending.current) return;
+    actionPending.current = true;
+    setBusy(true);
+    snapshot.current = null;
+    confirmationRequest.current += 1;
+    setConfirmDelete(null);
+    log("[SOCKET] Disconnecting daemon...");
+    try {
+      await confirmDaemonShutdown(serial);
+      toast("Daemon shutdown acknowledged", "info");
+      log("[SOCKET] Daemon acknowledged shutdown. App disconnected.");
+    } catch (err) {
+      toast("App disconnected; daemon shutdown could not be confirmed", "info");
+      log(`[SOCKET] App disconnected; daemon shutdown could not be confirmed: ${errorText(err)}`);
+    }
+    onEnded(spec, labelRef.current, null);
+  }, [serial, spec, toast, log, onEnded]);
+
+  // Resolve confirmation details separately; destructive IPC accepts only IDs.
+  const handleNuke = useCallback(async (nodeId: number, trigger: HTMLButtonElement) => {
+    const scope = snapshot.current;
+    if (!scope || scope.read_only || actionPending.current) return;
+    const request = ++confirmationRequest.current;
+    try {
+      const detail = await getScanNode(scope, nodeId);
+      if (request === confirmationRequest.current && activeRef.current && !actionPending.current
+        && sameScan(snapshot.current, scope) && detail.node.can_delete) {
+        setConfirmDelete({ ...detail, trigger });
+      }
+    } catch (err) {
+      if (request === confirmationRequest.current && sameScan(snapshot.current, scope)) toast(String(err), "error");
+    }
+  }, [toast]);
+
+  const executeDelete = useCallback(async () => {
+    const target = confirmDelete;
+    confirmationRequest.current += 1;
+    setConfirmDelete(null);
+    if (!target || actionPending.current || !sameScan(snapshot.current, target)) return;
+    actionPending.current = true;
+    setBusy(true);
+    log(`[DELETE] Requesting deletion of ${target.path}...`);
+    let ended = false;
+    try {
+      const result = await deleteScanNode(target, target.node.id);
+      if (!sameScan(snapshot.current, target)) return;
+      snapshot.current = result.summary;
+      setScanData(result.summary);
+      toast(`Successfully deleted ${target.node.name}`, "success");
+      log(`[DELETE] Success: ${result.message}`);
+      log(`[DELETE] Scan updated (removed ${result.removed.files} files, ${result.removed.dirs} dirs, ${formatBytes(result.removed.size)})`);
+    } catch (err: unknown) {
+      if (!sameScan(snapshot.current, target)) return;
+      const message = errorText(err);
+      const failure = `Delete failed: ${message}. Reconnect and rescan before continuing.`;
+      toast(failure, "error");
+      log(`[ERROR] Delete failed: ${message}`);
+      // The daemon may have partially deleted a directory before reporting an
+      // error. Discard its snapshot; never offer a blind retry with stale IDs.
+      ended = true;
+      await end(failure);
+    } finally {
+      if (!ended) actionPending.current = false;
+      setBusy(false);
+    }
+  }, [confirmDelete, toast, log, end]);
+
+  const cancelDelete = useCallback(() => {
+    confirmationRequest.current += 1;
+    setConfirmDelete(null);
+  }, []);
+
+  // ── Export ──────────────────────────────────────────────────────────────
+  // The backend owns the save picker, staging and commit; the frontend only
+  // forwards IDs, renders progress, and never sees a device or destination
+  // path it could forge. Export failures never invalidate the scan snapshot:
+  // the transfer is read-only, unlike deletion.
+  const [exportState, setExportState] = useState<{
+    exportId: string; name: string; size: number; stage: ExportStage; bytesCopied: number; totalBytes: number;
+  } | null>(null);
+  const [exportCancelling, setExportCancelling] = useState(false);
+  const exportActive = useRef<string | null>(null);
+
+  const handleExport = useCallback(async (nodeId: number, name: string, size: number) => {
+    const scope = snapshot.current;
+    if (!scope || actionPending.current) return;
+    // Export eligibility follows the shell-readable shared-storage policy, so
+    // read-only root sessions cannot export regardless of what they scanned.
+    if (scope.read_only) {
+      toast("Export is available in normal-mode scans only.", "info");
+      return;
+    }
+    actionPending.current = true;
+    setBusy(true);
+    const exportId = crypto.randomUUID();
+    exportActive.current = exportId;
+    setExportCancelling(false);
+    setExportState({ exportId, name, size, stage: "transferring", bytesCopied: 0, totalBytes: size });
+    log(`[EXPORT] Requesting ${name} (${formatBytes(size)})...`);
+    const onProgress = new Channel<unknown>();
+    onProgress.onmessage = (progress) => {
+      const parsed = parseExportProgress(progress, exportId);
+      if (exportActive.current === exportId && parsed) {
+        setExportState(prev => prev && prev.exportId === exportId
+          ? { ...prev, stage: parsed.stage, bytesCopied: parsed.bytesCopied, totalBytes: parsed.totalBytes }
+          : prev);
+      }
+      // Release backpressure for this channel even if the payload was ignored.
+      void invoke("acknowledge_export_progress", { exportId }).catch(() => {});
+    };
+    try {
+      const result = await exportScanFile(scope, nodeId, exportId, onProgress);
+      if (exportActive.current !== exportId) return;
+      toast(`Saved ${result.name} (${formatBytes(result.size)})`, "success");
+      log(`[EXPORT] Saved ${result.path} — ${formatBytes(result.size)} · sha256 ${result.sha256.slice(0, 16)}…`);
+      if (result.caveat) toast(result.caveat, "info");
+    } catch (err: unknown) {
+      if (exportActive.current !== exportId) return;
+      const message = errorText(err);
+      toast(message, classifyExportError(message) === "cancelled" ? "info" : "error");
+      log(message === "Export cancelled" ? "[EXPORT] Cancelled." : `[ERROR] Export failed: ${message}`);
+    } finally {
+      if (exportActive.current === exportId) {
+        exportActive.current = null;
+        setExportState(null);
+        setExportCancelling(false);
+      }
+      actionPending.current = false;
+      setBusy(false);
+    }
+  }, [toast, log]);
+
+  const handleCancelExport = useCallback(async () => {
+    const exportId = exportActive.current;
+    if (!exportId) return;
+    setExportCancelling(true);
+    try {
+      await cancelExport(exportId);
+    } catch (err) {
+      toast(String(err), "error");
+      setExportCancelling(false);
+    }
+  }, [toast]);
+
+  const status: WorkspaceStatus = { phase, busy, locked: confirmDelete !== null || exportState !== null };
+
+  return {
+    phase, statusText, scanData, busy, status, scanProgress, cancelScan, cancelling,
+    confirmDelete, handleRescan, handleDisconnect, handleNuke, executeDelete, cancelDelete,
+    exportState, exportCancelling, handleExport, handleCancelExport,
+  };
+}
