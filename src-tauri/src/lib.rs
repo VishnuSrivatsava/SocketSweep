@@ -40,32 +40,64 @@ const MAX_COMMAND_BYTES: usize = 16 * 1024;
 const MAX_COMMAND_RESPONSE_BYTES: usize = 128 * 1024;
 const TCP_READ_TIMEOUT: Duration = Duration::from_secs(120); // scans can be slow
 
-/// Only complete, current snapshots authorize queries and deletion IDs.
-static SCAN_STORE: Mutex<Option<scan_store::Catalog>> = Mutex::new(None);
+/// Each phone's current scan, keyed by ADB serial. Only complete, current
+/// snapshots authorize queries and deletion IDs, and only for their phone.
+static SCAN_STORES: Mutex<BTreeMap<String, scan_store::Catalog>> = Mutex::new(BTreeMap::new());
+const NO_SCAN_FOR_DEVICE: &str = "No scan for this device. Connect it and rescan.";
 
-fn invalidate_scan() -> Result<(), String> {
-    scan_history::clear_comparison();
-    *SCAN_STORE.lock().map_err(|_| "Scan state is unavailable")? = None;
+fn scan_stores() -> Result<std::sync::MutexGuard<'static, BTreeMap<String, scan_store::Catalog>>, String> {
+    SCAN_STORES.lock().map_err(|_| "Scan state is unavailable".into())
+}
+
+/// Runs `query` against `serial`'s current scan.
+fn with_catalog<T>(
+    serial: &str,
+    query: impl FnOnce(&scan_store::Catalog) -> Result<T, String>,
+) -> Result<T, String> {
+    let stores = scan_stores()?;
+    query(stores.get(serial).ok_or(NO_SCAN_FOR_DEVICE)?)
+}
+
+/// Drops `serial`'s scan and comparison; other phones keep theirs.
+fn invalidate_scan(serial: &str) -> Result<(), String> {
+    scan_stores()?.remove(serial);
+    scan_history::clear_comparison(serial);
     Ok(())
 }
 
-/// Drops the scan only if it came from `serial`; another phone's scan stays.
-fn invalidate_scan_from(serial: &str) -> Result<(), String> {
-    let mut store = SCAN_STORE.lock().map_err(|_| "Scan state is unavailable")?;
-    if store.as_ref().is_some_and(|catalog| catalog.serial() == serial) {
-        *store = None;
-        drop(store);
-        scan_history::clear_comparison();
-    }
-    Ok(())
+fn invalidate_all_scans() {
+    if let Ok(mut stores) = SCAN_STORES.lock() { stores.clear(); }
+    scan_history::clear_all_comparisons();
 }
 
 /// Published sessions by ADB serial. Each owns its connection state and
 /// cleanup authority; connecting one phone never touches another's session.
 static SESSIONS: Mutex<BTreeMap<String, session::Session>> = Mutex::new(BTreeMap::new());
 const MAX_CONCURRENT_SESSIONS: usize = 8;
-// Keep connection changes, scans, and deletes in order across async commands.
-static DAEMON_OPERATION: Mutex<()> = Mutex::new(());
+
+/// Keeps one phone's connection changes, scans and deletes in order across
+/// async commands, without making other phones wait. Locks are created on
+/// demand and never removed: a lock that outlives its session still orders a
+/// late cleanup against a reconnect of the same serial.
+static OPERATION_LOCKS: Mutex<BTreeMap<String, Arc<Mutex<()>>>> = Mutex::new(BTreeMap::new());
+
+fn operation_lock(serial: &str) -> Result<Arc<Mutex<()>>, String> {
+    let mut locks = OPERATION_LOCKS.lock().map_err(|_| "Daemon state is unavailable")?;
+    Ok(locks.entry(serial.to_string()).or_default().clone())
+}
+
+/// Holds `serial`'s operation lock for the rest of the enclosing scope.
+macro_rules! lock_operation {
+    ($serial:expr) => {
+        let lock = operation_lock($serial)?;
+        let _operation = lock.lock().map_err(|_| "Daemon state is unavailable")?;
+    };
+}
+
+/// Tests share process-wide registries, so the ones that touch them run one
+/// at a time.
+#[cfg(test)]
+static TEST_GLOBALS: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Privilege {
@@ -368,7 +400,7 @@ fn watch_devices(app: tauri::AppHandle, on_change: Channel<()>) -> Result<(), St
 
 #[tauri::command(async)]
 fn init_daemon(app: tauri::AppHandle, serial: String, root_mode: Option<bool>) -> Result<String, String> {
-    let _operation = DAEMON_OPERATION.lock().map_err(|_| "Daemon state is unavailable")?;
+    lock_operation!(&serial);
     let adb_path = get_bundled_binary(&app, "adb")?;
     let daemon = get_bundled_binary(&app, "daemon")?;
     prepare_session_slot(&serial, |connection| {
@@ -440,26 +472,39 @@ fn publish_session(serial: String, session: session::Session) -> Result<(), Stri
     Ok(())
 }
 
-// Cancellation deliberately bypasses DAEMON_OPERATION: otherwise it would
+// Cancellation deliberately bypasses the operation lock: otherwise it would
 // wait for the scan it is meant to stop. IDs prevent a late click cancelling
 // another scan. Registration happens before connect, so early clicks count.
 struct ActiveScan {
-    id: String,
+    serial: String,
     cancelled: Arc<AtomicBool>,
     progress_pending: Arc<AtomicBool>,
     socket: Option<TcpStream>,
 }
-static ACTIVE_SCAN: Mutex<Option<ActiveScan>> = Mutex::new(None);
+impl ActiveScan {
+    fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+        if let Some(socket) = &self.socket { let _ = socket.shutdown(Shutdown::Both); }
+    }
+}
+/// In-flight scans by scan ID; several phones can scan at once.
+static ACTIVE_SCANS: Mutex<BTreeMap<String, ActiveScan>> = Mutex::new(BTreeMap::new());
 struct ScanRegistration(String);
 impl Drop for ScanRegistration {
     fn drop(&mut self) {
-        if let Ok(mut active) = ACTIVE_SCAN.lock() {
-            if active.as_ref().is_some_and(|scan| scan.id == self.0) {
-                if let Some(socket) = active.take().and_then(|scan| scan.socket) {
-                    let _ = socket.shutdown(Shutdown::Both);
-                }
+        if let Ok(mut active) = ACTIVE_SCANS.lock() {
+            if let Some(socket) = active.remove(&self.0).and_then(|scan| scan.socket) {
+                let _ = socket.shutdown(Shutdown::Both);
             }
         }
+    }
+}
+
+/// Cancels every in-flight scan of `serial`, so stopping that phone never
+/// waits behind its own scan.
+fn cancel_scans_of(serial: &str) {
+    if let Ok(active) = ACTIVE_SCANS.lock() {
+        active.values().filter(|scan| scan.serial == serial).for_each(ActiveScan::cancel);
     }
 }
 #[derive(serde::Serialize)]
@@ -472,15 +517,14 @@ struct ScanProgress {
 // Export registry mirrors the scan registry: cancellation bypasses every
 // other lock, IDs prevent a late click cancelling a newer export, and the
 // socket is published so a parked transfer read can be unblocked immediately.
-static ACTIVE_EXPORT: Mutex<Option<export::ActiveExport>> = Mutex::new(None);
+/// In-flight exports by export ID; exports from different phones coexist.
+static ACTIVE_EXPORTS: Mutex<BTreeMap<String, export::ActiveExport>> = Mutex::new(BTreeMap::new());
 struct ExportRegistration(String);
 impl Drop for ExportRegistration {
     fn drop(&mut self) {
-        if let Ok(mut active) = ACTIVE_EXPORT.lock() {
-            if active.as_ref().is_some_and(|export| export.id == self.0) {
-                if let Some(socket) = active.take().and_then(|export| export.socket) {
-                    let _ = socket.shutdown(Shutdown::Both);
-                }
+        if let Ok(mut active) = ACTIVE_EXPORTS.lock() {
+            if let Some(socket) = active.remove(&self.0).and_then(|export| export.socket) {
+                let _ = socket.shutdown(Shutdown::Both);
             }
         }
     }
@@ -490,10 +534,10 @@ impl Drop for ExportRegistration {
 // webview cannot turn progress events into an unbounded IPC payload queue.
 #[tauri::command(async)]
 fn acknowledge_scan_progress(scan_id: String) -> Result<(), String> {
-    let active = ACTIVE_SCAN
+    let active = ACTIVE_SCANS
         .lock()
         .map_err(|_| "Scan state is unavailable")?;
-    if let Some(scan) = active.as_ref().filter(|scan| scan.id == scan_id) {
+    if let Some(scan) = active.get(&scan_id) {
         scan.progress_pending.store(false, Ordering::SeqCst);
     }
     Ok(())
@@ -501,14 +545,11 @@ fn acknowledge_scan_progress(scan_id: String) -> Result<(), String> {
 
 #[tauri::command(async)]
 fn cancel_scan(scan_id: String) -> Result<(), String> {
-    let active = ACTIVE_SCAN
+    let active = ACTIVE_SCANS
         .lock()
         .map_err(|_| "Scan state is unavailable")?;
-    if let Some(scan) = active.as_ref().filter(|scan| scan.id == scan_id) {
-        scan.cancelled.store(true, Ordering::SeqCst);
-        if let Some(socket) = &scan.socket {
-            let _ = socket.shutdown(Shutdown::Both);
-        }
+    if let Some(scan) = active.get(&scan_id) {
+        scan.cancel();
     }
     Ok(())
 }
@@ -529,10 +570,8 @@ fn run_scan(
     {
         return Err("Invalid scan identifier".into());
     }
-    let _operation = DAEMON_OPERATION
-        .lock()
-        .map_err(|_| "Daemon state is unavailable")?;
-    invalidate_scan()?;
+    lock_operation!(&serial);
+    invalidate_scan(&serial)?;
     let effective_root = path
         .filter(|p| !p.is_empty())
         .unwrap_or_else(|| "/sdcard".into());
@@ -546,14 +585,18 @@ fn run_scan(
     let read_only = connection.read_only;
     let cancelled = Arc::new(AtomicBool::new(false));
     let progress_pending = Arc::new(AtomicBool::new(false));
-    *ACTIVE_SCAN
-        .lock()
-        .map_err(|_| "Scan state is unavailable")? = Some(ActiveScan {
-        id: scan_id.clone(),
-        cancelled: cancelled.clone(),
-        progress_pending: progress_pending.clone(),
-        socket: None,
-    });
+    {
+        let mut active = ACTIVE_SCANS.lock().map_err(|_| "Scan state is unavailable")?;
+        if active.contains_key(&scan_id) {
+            return Err("Invalid scan identifier".into());
+        }
+        active.insert(scan_id.clone(), ActiveScan {
+            serial: serial.clone(),
+            cancelled: cancelled.clone(),
+            progress_pending: progress_pending.clone(),
+            socket: None,
+        });
+    }
     let _registration = ScanRegistration(scan_id.clone());
     let result = (|| {
         let mut stream =
@@ -566,13 +609,14 @@ fn run_scan(
             .set_write_timeout(Some(TCP_CONNECT_TIMEOUT))
             .map_err(|e| e.to_string())?;
         {
-            let mut active = ACTIVE_SCAN
+            let mut active = ACTIVE_SCANS
                 .lock()
                 .map_err(|_| "Scan state is unavailable")?;
             if cancelled.load(Ordering::SeqCst) {
                 return Err("Scan cancelled".into());
             }
-            active.as_mut().unwrap().socket = Some(stream.try_clone().map_err(|e| e.to_string())?);
+            active.get_mut(&scan_id).ok_or("Scan cancelled")?.socket =
+                Some(stream.try_clone().map_err(|e| e.to_string())?);
         }
         stream
             .write_all(payload.as_bytes())
@@ -614,14 +658,14 @@ fn run_scan(
         let json = catalog.summary_json()?;
         let history_entry = scan_history::prepare_completion(&serial, &catalog);
         // Serialize bounded metadata before publishing deletion authority.
-        let mut active = ACTIVE_SCAN
+        let mut active = ACTIVE_SCANS
             .lock()
             .map_err(|_| "Scan state is unavailable")?;
         if cancelled.load(Ordering::SeqCst) {
             return Err("Scan cancelled".into());
         }
-        *SCAN_STORE.lock().map_err(|_| "Scan state is unavailable")? = Some(catalog);
-        active.take();
+        scan_stores()?.insert(serial.clone(), catalog);
+        active.remove(&scan_id);
         drop(active);
         // Completion and cancellation are committed above. History I/O happens
         // outside the catalog lock and never changes whether the scan succeeded.
@@ -632,10 +676,10 @@ fn run_scan(
             scan_history::record(&history_directory(&app)?, entry)
         });
         match recorded {
-            Ok(recorded) => scan_history::note_comparison(generation, recorded.previous),
+            Ok(recorded) => scan_history::note_comparison(&serial, generation, recorded.previous),
             Err(error) => {
                 eprintln!("Scan history unavailable: {error}");
-                scan_history::clear_comparison();
+                scan_history::clear_comparison(&serial);
             }
         }
         Ok(json)
@@ -667,13 +711,15 @@ fn data_directory_for_build(directory: std::path::PathBuf, debug_build: bool) ->
 
 #[tauri::command(async)]
 fn ping_daemon(serial: String) -> Result<String, String> {
-    let _operation = DAEMON_OPERATION.lock().map_err(|_| "Daemon state is unavailable")?;
+    lock_operation!(&serial);
     daemon_command(&serial, "PING")
 }
 
 #[tauri::command(async)]
 fn stop_daemon(serial: String) -> Result<String, String> {
-    let _operation = DAEMON_OPERATION.lock().map_err(|_| "Daemon state is unavailable")?;
+    // Cancel first: a running scan holds the lock this stop needs.
+    cancel_scans_of(&serial);
+    lock_operation!(&serial);
     stop_session(&serial)
 }
 
@@ -687,7 +733,7 @@ fn confirm_shutdown(response: &str) -> Result<(), String> {
 
 /// Removes `serial`'s session and its scan; other phones are untouched.
 fn take_session(serial: &str) -> Result<Option<session::Session>, String> {
-    invalidate_scan_from(serial)?;
+    invalidate_scan(serial)?;
     Ok(sessions()?.remove(serial))
 }
 
@@ -698,7 +744,7 @@ fn clear_sessions() {
         Ok(mut sessions) => std::mem::take(&mut *sessions),
         Err(_) => return,
     };
-    let _ = invalidate_scan();
+    invalidate_all_scans();
     std::thread::scope(|scope| {
         for (_, session) in all {
             scope.spawn(move || drop(session));
@@ -718,45 +764,39 @@ fn stop_session(serial: &str) -> Result<String, String> {
 
 #[tauri::command(async)]
 fn get_scan_view(
+    serial: String,
     generation: String,
     revision: u32,
     node_id: u32,
     cursor: Option<scan_store::Cursor>,
 ) -> Result<String, String> {
-    let store = SCAN_STORE.lock().map_err(|_| "Scan state is unavailable")?;
-    store
-        .as_ref()
-        .ok_or("Scan is unavailable; rescan required")?
-        .view_json(&generation, revision, node_id, cursor)
+    with_catalog(&serial, |catalog| catalog.view_json(&generation, revision, node_id, cursor))
 }
 
 #[tauri::command(async)]
-fn get_largest_files(generation: String, revision: u32, limit: usize) -> Result<String, String> {
-    let store = SCAN_STORE.lock().map_err(|_| "Scan state is unavailable")?;
-    store
-        .as_ref()
-        .ok_or("Scan is unavailable; rescan required")?
-        .largest_json(&generation, revision, limit)
+fn get_largest_files(serial: String, generation: String, revision: u32, limit: usize) -> Result<String, String> {
+    with_catalog(&serial, |catalog| catalog.largest_json(&generation, revision, limit))
 }
 
 #[tauri::command(async)]
-fn get_file_types(generation: String, revision: u32) -> Result<String, String> {
-    let store = SCAN_STORE.lock().map_err(|_| "Scan state is unavailable")?;
-    store
-        .as_ref()
-        .ok_or("Scan is unavailable; rescan required")?
-        .file_types_json(&generation, revision)
+fn get_file_types(serial: String, generation: String, revision: u32) -> Result<String, String> {
+    with_catalog(&serial, |catalog| catalog.file_types_json(&generation, revision))
 }
 
 #[tauri::command(async)]
-fn get_app_usage(generation: String, revision: u32, skip: usize, sort: scan_store::AppUsageSort) -> Result<String, String> {
-    let store = SCAN_STORE.lock().map_err(|_| "Scan state is unavailable")?;
-    store.as_ref().ok_or("Scan is unavailable; rescan required")?
-        .app_usage_json(&generation, revision, skip, sort)
+fn get_app_usage(
+    serial: String,
+    generation: String,
+    revision: u32,
+    skip: usize,
+    sort: scan_store::AppUsageSort,
+) -> Result<String, String> {
+    with_catalog(&serial, |catalog| catalog.app_usage_json(&generation, revision, skip, sort))
 }
 
 #[tauri::command(async)]
 fn get_search_results(
+    serial: String,
     generation: String,
     revision: u32,
     query: String,
@@ -764,53 +804,56 @@ fn get_search_results(
     folder_id: Option<u32>,
     file_type: Option<scan_store::FileType>,
 ) -> Result<String, String> {
-    let store = SCAN_STORE.lock().map_err(|_| "Scan state is unavailable")?;
-    let catalog = store.as_ref().ok_or("Scan is unavailable; rescan required")?;
-    match file_type {
+    with_catalog(&serial, |catalog| match file_type {
         Some(kind) if query.is_empty() && folder_id.is_none() => {
             catalog.file_type_results_json(&generation, revision, kind, skip)
         }
         Some(_) => Err("File-type results require an entire-scan filter".into()),
         None => catalog.search_json(&generation, revision, &query, skip, folder_id),
-    }
+    })
 }
 
 #[tauri::command(async)]
-fn get_scan_comparison(generation: String, revision: u32) -> Result<String, String> {
-    let store = SCAN_STORE.lock().map_err(|_| "Scan state is unavailable")?;
-    let catalog = store
-        .as_ref()
-        .ok_or("Scan is unavailable; rescan required")?;
-    scan_history::comparison_json(catalog, &generation, revision)
+fn get_scan_comparison(serial: String, generation: String, revision: u32) -> Result<String, String> {
+    with_catalog(&serial, |catalog| scan_history::comparison_json(catalog, &generation, revision))
 }
 
 #[tauri::command(async)]
-fn get_scan_node(generation: String, revision: u32, node_id: u32) -> Result<String, String> {
-    let store = SCAN_STORE.lock().map_err(|_| "Scan state is unavailable")?;
-    store
-        .as_ref()
-        .ok_or("Scan is unavailable; rescan required")?
-        .detail_json(&generation, revision, node_id)
+fn get_scan_node(serial: String, generation: String, revision: u32, node_id: u32) -> Result<String, String> {
+    with_catalog(&serial, |catalog| catalog.detail_json(&generation, revision, node_id))
 }
 
 #[tauri::command(async)]
-fn delete_item(generation: String, revision: u32, node_id: u32) -> Result<String, String> {
-    let _operation = DAEMON_OPERATION
-        .lock()
-        .map_err(|_| "Daemon state is unavailable")?;
-    let (plan, serial) = {
-        let store = SCAN_STORE.lock().map_err(|_| "Scan state is unavailable")?;
-        let catalog = store.as_ref().ok_or("Scan your device before deleting files.")?;
-        (catalog.prepare_delete(&generation, revision, node_id)?, catalog.serial().to_string())
-    };
+fn delete_item(serial: String, generation: String, revision: u32, node_id: u32) -> Result<String, String> {
+    lock_operation!(&serial);
+    let plan = with_catalog(&serial, |catalog| catalog.prepare_delete(&generation, revision, node_id))?;
     let response = daemon_command(&serial, &format!("DELETE {}", plan.path));
-    let mut store = SCAN_STORE.lock().map_err(|_| "Scan state is unavailable")?;
-    scan_store::finish_delete(&mut store, &plan, response)
+    finish_delete(&serial, &plan, response)
+}
+
+/// Applies a delete result to `serial`'s scan. A failure discards only that
+/// phone's scan; other phones keep working.
+fn finish_delete(
+    serial: &str,
+    plan: &scan_store::DeletePlan,
+    response: Result<String, String>,
+) -> Result<String, String> {
+    let mut stores = scan_stores()?;
+    let mut slot = stores.remove(serial);
+    let result = scan_store::finish_delete(&mut slot, plan, response);
+    if let Some(catalog) = slot {
+        stores.insert(serial.to_string(), catalog);
+    } else {
+        drop(stores);
+        scan_history::clear_comparison(serial);
+    }
+    result
 }
 
 #[tauri::command(async)]
 async fn export_file(
     app: tauri::AppHandle,
+    serial: String,
     generation: String,
     revision: u32,
     node_id: u32,
@@ -820,13 +863,13 @@ async fn export_file(
     use tauri_plugin_dialog::DialogExt;
     export::validate_export_id(&export_id)?;
     // Snapshot both bindings under their locks before touching any resource.
-    // The export deliberately does not hold DAEMON_OPERATION: it mutates no
+    // The export deliberately does not hold the operation lock: it mutates no
     // shared state, and the documented recheck points carry its correctness.
     let (plan, binding) = {
-        let store = SCAN_STORE.lock().map_err(|_| "Scan state is unavailable")?;
-        let catalog = store.as_ref().ok_or("Scan your device before exporting files.")?;
+        let stores = scan_stores()?;
+        let catalog = stores.get(&serial).ok_or(NO_SCAN_FOR_DEVICE)?;
         let plan = catalog.prepare_export(&generation, revision, node_id)?;
-        let connection = active_connection(catalog.serial())?;
+        let connection = active_connection(&serial)?;
         (
             plan,
             export::SessionBinding {
@@ -839,12 +882,17 @@ async fn export_file(
     };
     let cancelled = Arc::new(AtomicBool::new(false));
     let progress_pending = Arc::new(AtomicBool::new(false));
-    *ACTIVE_EXPORT.lock().map_err(|_| "Export state is unavailable")? = Some(export::ActiveExport {
-        id: export_id.clone(),
-        cancelled: cancelled.clone(),
-        progress_pending: progress_pending.clone(),
-        socket: None,
-    });
+    {
+        let mut active = ACTIVE_EXPORTS.lock().map_err(|_| "Export state is unavailable")?;
+        if active.contains_key(&export_id) {
+            return Err("Invalid export identifier".into());
+        }
+        active.insert(export_id.clone(), export::ActiveExport {
+            cancelled: cancelled.clone(),
+            progress_pending: progress_pending.clone(),
+            socket: None,
+        });
+    }
     let _registration = ExportRegistration(export_id.clone());
     if cancelled.load(Ordering::SeqCst) {
         return Err("Export cancelled".into());
@@ -877,12 +925,7 @@ async fn export_file(
     let recheck = || {
         let current = session_connection(&binding.serial)?;
         export::binding_matches(current.as_ref(), &binding)?;
-        SCAN_STORE
-            .lock()
-            .map_err(|_| "Scan state is unavailable")?
-            .as_ref()
-            .ok_or("Scan is unavailable; rescan required")?
-            .require_scope(&plan.generation, plan.revision)
+        with_catalog(&binding.serial, |catalog| catalog.require_scope(&plan.generation, plan.revision))
     };
     let result = export::run_export(
         destination,
@@ -907,10 +950,10 @@ async fn export_file(
 
 #[tauri::command(async)]
 fn cancel_export(export_id: String) -> Result<(), String> {
-    let active = ACTIVE_EXPORT
+    let active = ACTIVE_EXPORTS
         .lock()
         .map_err(|_| "Export state is unavailable")?;
-    if let Some(export) = active.as_ref().filter(|export| export.id == export_id) {
+    if let Some(export) = active.get(&export_id) {
         export.cancelled.store(true, Ordering::SeqCst);
         if let Some(socket) = &export.socket {
             let _ = socket.shutdown(Shutdown::Both);
@@ -921,10 +964,10 @@ fn cancel_export(export_id: String) -> Result<(), String> {
 
 #[tauri::command(async)]
 fn acknowledge_export_progress(export_id: String) -> Result<(), String> {
-    let active = ACTIVE_EXPORT
+    let active = ACTIVE_EXPORTS
         .lock()
         .map_err(|_| "Export state is unavailable")?;
-    if let Some(export) = active.as_ref().filter(|export| export.id == export_id) {
+    if let Some(export) = active.get(&export_id) {
         export.progress_pending.store(false, Ordering::SeqCst);
     }
     Ok(())
@@ -969,14 +1012,11 @@ pub fn run() {
         .run(|_, event| {
             if matches!(event, tauri::RunEvent::Exit) {
                 device_watch::stop();
-                if let Ok(active) = ACTIVE_SCAN.lock() {
-                    if let Some(scan) = active.as_ref() {
-                        scan.cancelled.store(true, Ordering::SeqCst);
-                        if let Some(socket) = &scan.socket { let _ = socket.shutdown(Shutdown::Both); }
-                    }
+                if let Ok(active) = ACTIVE_SCANS.lock() {
+                    active.values().for_each(ActiveScan::cancel);
                 }
-                if let Ok(active) = ACTIVE_EXPORT.lock() {
-                    if let Some(export) = active.as_ref() {
+                if let Ok(active) = ACTIVE_EXPORTS.lock() {
+                    for export in active.values() {
                         export.cancelled.store(true, Ordering::SeqCst);
                         if let Some(socket) = &export.socket { let _ = socket.shutdown(Shutdown::Both); }
                     }
@@ -991,12 +1031,12 @@ mod tests {
     use super::*;
 
     /// Empties the session registry and scan when a test ends, even on panic.
-    /// Hold `DAEMON_OPERATION` while using it: the registry is process-wide.
+    /// Hold `TEST_GLOBALS` while using it: the registry is process-wide.
     pub(crate) struct SessionsReset;
     impl Drop for SessionsReset {
         fn drop(&mut self) {
             if let Ok(mut sessions) = SESSIONS.lock() { sessions.clear(); }
-            if let Ok(mut store) = SCAN_STORE.lock() { *store = None; }
+            invalidate_all_scans();
         }
     }
 
@@ -1006,7 +1046,7 @@ mod tests {
 
     #[test]
     fn connecting_refuses_a_live_session_and_replaces_a_dead_one() {
-        let _operation = DAEMON_OPERATION.lock().unwrap();
+        let _operation = TEST_GLOBALS.lock().unwrap();
         let _reset = SessionsReset;
         publish_session("phone".into(), fixture("phone", None)).unwrap();
         publish_session("other".into(), fixture("other", None)).unwrap();
@@ -1023,7 +1063,7 @@ mod tests {
 
     #[test]
     fn the_same_phone_cannot_connect_twice_under_different_serials() {
-        let _operation = DAEMON_OPERATION.lock().unwrap();
+        let _operation = TEST_GLOBALS.lock().unwrap();
         let _reset = SessionsReset;
         publish_session("R5CX123".into(), fixture("R5CX123", Some("R5CX123"))).unwrap();
         let wifi = "192.168.1.20:5555";
@@ -1040,8 +1080,19 @@ mod tests {
     }
 
     #[test]
+    fn operation_locks_are_per_phone_and_never_replaced() {
+        let a = operation_lock("lock-phone-a").unwrap();
+        assert!(Arc::ptr_eq(&a, &operation_lock("lock-phone-a").unwrap()));
+        let held = a.lock().unwrap();
+        // Another phone's ping, scan or stop does not wait for this one.
+        assert!(operation_lock("lock-phone-b").unwrap().try_lock().is_ok());
+        assert!(operation_lock("lock-phone-a").unwrap().try_lock().is_err());
+        drop(held);
+    }
+
+    #[test]
     fn session_count_is_capped() {
-        let _operation = DAEMON_OPERATION.lock().unwrap();
+        let _operation = TEST_GLOBALS.lock().unwrap();
         let _reset = SessionsReset;
         for index in 0..MAX_CONCURRENT_SESSIONS {
             let serial = format!("phone-{index}");
@@ -1137,29 +1188,39 @@ mod tests {
 
     #[test]
     fn cancellation_is_scoped_to_the_active_id_and_registration_cleans_up() {
-        let _operation = DAEMON_OPERATION.lock().unwrap();
+        let _operation = TEST_GLOBALS.lock().unwrap();
         let cancelled = Arc::new(AtomicBool::new(false));
-        *ACTIVE_SCAN.lock().unwrap() = Some(ActiveScan {
-            id: "current".into(), cancelled: cancelled.clone(), progress_pending: Arc::new(AtomicBool::new(true)), socket: None,
-        });
+        let scan = |serial: &str, cancelled: &Arc<AtomicBool>, pending: bool| ActiveScan {
+            serial: serial.into(), cancelled: cancelled.clone(),
+            progress_pending: Arc::new(AtomicBool::new(pending)), socket: None,
+        };
+        let pending = |id: &str| ACTIVE_SCANS.lock().unwrap()[id].progress_pending.load(Ordering::SeqCst);
+        ACTIVE_SCANS.lock().unwrap().insert("current".into(), scan("phone-a", &cancelled, true));
         let registration = ScanRegistration("current".into());
         acknowledge_scan_progress("previous".into()).unwrap();
-        assert!(ACTIVE_SCAN.lock().unwrap().as_ref().unwrap().progress_pending.load(Ordering::SeqCst));
+        assert!(pending("current"));
         acknowledge_scan_progress("current".into()).unwrap();
-        assert!(!ACTIVE_SCAN.lock().unwrap().as_ref().unwrap().progress_pending.load(Ordering::SeqCst));
+        assert!(!pending("current"));
         cancel_scan("previous".into()).unwrap();
         assert!(!cancelled.load(Ordering::SeqCst));
         cancel_scan("current".into()).unwrap();
         assert!(cancelled.load(Ordering::SeqCst));
         drop(registration);
-        assert!(ACTIVE_SCAN.lock().unwrap().is_none());
+        assert!(ACTIVE_SCANS.lock().unwrap().is_empty());
         // An old guard must not clear a newer scan registration.
-        *ACTIVE_SCAN.lock().unwrap() = Some(ActiveScan {
-            id: "next".into(), cancelled, progress_pending: Arc::new(AtomicBool::new(false)), socket: None,
-        });
+        ACTIVE_SCANS.lock().unwrap().insert("next".into(), scan("phone-a", &cancelled, false));
         drop(ScanRegistration("current".into()));
-        assert!(ACTIVE_SCAN.lock().unwrap().is_some());
+        assert!(ACTIVE_SCANS.lock().unwrap().contains_key("next"));
         drop(ScanRegistration("next".into()));
+        // Stopping one phone cancels only that phone's scans.
+        let (a, b) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        ACTIVE_SCANS.lock().unwrap().insert("scan-a".into(), scan("phone-a", &a, false));
+        ACTIVE_SCANS.lock().unwrap().insert("scan-b".into(), scan("phone-b", &b, false));
+        let registrations = (ScanRegistration("scan-a".into()), ScanRegistration("scan-b".into()));
+        cancel_scans_of("phone-a");
+        assert!(a.load(Ordering::SeqCst) && !b.load(Ordering::SeqCst));
+        drop(registrations);
+        assert!(ACTIVE_SCANS.lock().unwrap().is_empty());
     }
 
     #[test]

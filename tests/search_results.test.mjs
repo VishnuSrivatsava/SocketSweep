@@ -8,7 +8,7 @@ const url = source => `data:text/javascript;base64,${Buffer.from(source).toStrin
 const scanView = url(transpile(await readFile(new URL("../src/scanView.ts", import.meta.url), "utf8")));
 const source = transpile(await readFile(new URL("../src/searchResults.ts", import.meta.url), "utf8")).replace('"./scanView"', JSON.stringify(scanView));
 const { parseSearchResults, MAX_SEARCH_RESULTS } = await import(url(source));
-const expected = { generation: "scan-a", revision: 2, root_path: "/fixture", read_only: false, total_size: 10 };
+const expected = { serial: "phone", generation: "scan-a", revision: 2, root_path: "/fixture", read_only: false, total_size: 10 };
 const row = (id, name, size, type = "file", counted = true) => ({ path: `/fixture/${name}`, node: {
   id, parent_id: 0, name, type, size, counted, child_count: type === "directory" ? 1 : 0, can_delete: true,
 } });
@@ -105,7 +105,7 @@ test("scoped pages must echo the folder and contain only descendants", () => {
 test("file-type pages must echo the category and contain only counted files", () => {
   const page = { ...report(), query: "", file_type: "images", has_more: true, results: [row(2, "photo.JPG", 0)] };
   const filtered = data => parseSearchResults(JSON.stringify(data), expected, "", 0, null, "images");
-  assert.deepEqual(filtered(page), page);
+  assert.deepEqual(filtered(page), { ...page, serial: expected.serial });
   for (const changes of [
     { file_type: undefined }, { file_type: "videos" }, { revision: 1 },
     { folder_id: 2 }, { results: [row(2, "album.JPG", 0, "directory")] },

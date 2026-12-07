@@ -10,7 +10,7 @@ const { outputText } = ts.transpileModule(source, {
 const { sameScan, viewKey, viewReducer, parseNodeDetail, parseScanSummary, parseDeleteResult, parseScanView, parseScanProgress } = await import(
   `data:text/javascript;base64,${Buffer.from(outputText).toString("base64")}`
 );
-const scope = { generation: "scan-a", revision: 0 };
+const scope = { serial: "phone", generation: "scan-a", revision: 0 };
 const page = (nodeId = 0, revision = 0, generation = "scan-a") => ({
   generation, revision, node: { id: nodeId }, children: [],
 });

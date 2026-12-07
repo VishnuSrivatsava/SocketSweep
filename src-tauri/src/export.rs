@@ -60,11 +60,10 @@ struct ReadHeader {
     read_only: Option<bool>,
 }
 
-/// Registry entry for the in-flight export. `cancel_export` bypasses every
-/// other lock, so a late click can never cancel a newer export, and the
-/// socket shutdown unblocks a parked read immediately.
+/// Registry entry for an in-flight export, keyed by its export ID.
+/// `cancel_export` bypasses every other lock, so a late click can never cancel
+/// a newer export, and the socket shutdown unblocks a parked read immediately.
 pub(crate) struct ActiveExport {
-    pub id: String,
     pub cancelled: std::sync::Arc<AtomicBool>,
     pub progress_pending: std::sync::Arc<AtomicBool>,
     pub socket: Option<TcpStream>,
@@ -265,13 +264,13 @@ fn read_daemon_file(
         .map_err(|e| e.to_string())?;
     {
         // Publish the socket so cancellation can unblock a parked read.
-        let mut active = crate::ACTIVE_EXPORT
+        let mut active = crate::ACTIVE_EXPORTS
             .lock()
             .map_err(|_| "Export state is unavailable")?;
         if cancelled.load(Ordering::SeqCst) {
             return Err("Export cancelled".into());
         }
-        if let Some(active) = active.as_mut().filter(|active| active.id == export_id) {
+        if let Some(active) = active.get_mut(export_id) {
             active.socket = Some(stream.try_clone().map_err(|e| e.to_string())?);
         }
     }
@@ -804,8 +803,7 @@ mod tests {
             .create_new(true)
             .open(&part)
             .unwrap();
-        *crate::ACTIVE_EXPORT.lock().unwrap() = Some(ActiveExport {
-            id: "export-cancel-1".into(),
+        crate::ACTIVE_EXPORTS.lock().unwrap().insert("export-cancel-1".into(), ActiveExport {
             cancelled: Arc::new(AtomicBool::new(false)),
             progress_pending: Arc::new(AtomicBool::new(false)),
             socket: None,
@@ -835,9 +833,8 @@ mod tests {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         let mut registered = false;
         while std::time::Instant::now() < deadline {
-            registered = crate::ACTIVE_EXPORT.lock().unwrap().as_ref().is_some_and(
-                |active| active.id == "export-cancel-1" && active.socket.is_some(),
-            );
+            registered = crate::ACTIVE_EXPORTS.lock().unwrap().get("export-cancel-1")
+                .is_some_and(|active| active.socket.is_some());
             if registered {
                 break;
             }
@@ -845,16 +842,14 @@ mod tests {
         }
         assert!(registered, "engine never registered its socket");
         cancelled.store(true, Ordering::SeqCst);
-        if let Some(active) = crate::ACTIVE_EXPORT.lock().unwrap().as_mut() {
-            if active.id == "export-cancel-1" {
-                if let Some(socket) = active.socket.take() {
-                    let _ = socket.shutdown(Shutdown::Both);
-                }
+        if let Some(active) = crate::ACTIVE_EXPORTS.lock().unwrap().get_mut("export-cancel-1") {
+            if let Some(socket) = active.socket.take() {
+                let _ = socket.shutdown(Shutdown::Both);
             }
         }
         let error = handle.join().unwrap().unwrap_err();
         assert_eq!(error, "Export cancelled");
-        *crate::ACTIVE_EXPORT.lock().unwrap() = None;
+        crate::ACTIVE_EXPORTS.lock().unwrap().remove("export-cancel-1");
         std::fs::remove_dir_all(directory).unwrap();
     }
 

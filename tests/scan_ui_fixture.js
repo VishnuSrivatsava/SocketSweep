@@ -86,7 +86,7 @@
     revision = 0;
   };
   reset();
-  const scope = () => ({ generation: `fixture-${generation}`, revision });
+  const scope = () => ({ serial: activeDevice, generation: `fixture-${generation}`, revision });
   const summary = () => ({
     ...scope(), status: "ok", root_path: scanRoot, root: { ...node(0, null, "fixture", rootChildren.reduce((sum, item) => sum + item.size, 0), true), child_count: rootChildren.length },
     total_files: wideFolders ? 128 * 128 : rootChildren.filter(item => item.type === "file").length + folderChildren.length, total_dirs: 1 + rootChildren.filter(item => item.type === "directory").length,
@@ -134,6 +134,11 @@
     unregisterCallback: id => registeredCallbacks.delete(id),
     invoke: async (command, args = {}) => {
       calls.push({ command, args });
+      // Every scan-scoped command must name the phone this window connected.
+      if (["delete_item", "export_file", "get_scan_view", "get_scan_node", "get_largest_files", "get_file_types",
+        "get_app_usage", "get_search_results", "get_scan_comparison"].includes(command)) {
+        check(args.serial === activeDevice, `${command} targeted ${args.serial}, not the connected ${activeDevice}`);
+      }
       if (command === "list_devices") {
         await pause(slowDiscovery ? 1400 : 50);
         if (discoveryError) throw discoveryDump;

@@ -20,11 +20,11 @@ export function parseScanComparison(raw: string, expected: Expected): ScanCompar
   const data: unknown = JSON.parse(raw);
   const invalid = () => new Error("Scan comparison does not match this scan");
   if (!object(data) || typeof data.generation !== "string" || !count(data.revision)
-    || !sameScan({ generation: data.generation, revision: data.revision }, expected)
+    || !sameScan({ serial: expected.serial, generation: data.generation, revision: data.revision }, expected)
     || typeof data.first !== "boolean") throw invalid();
   if (data.first) {
     if (data.previous !== null || data.delta !== null) throw invalid();
-    return { generation: data.generation, revision: data.revision, first: true };
+    return { serial: expected.serial, generation: data.generation, revision: data.revision, first: true };
   }
   if (!object(data.previous) || !count(data.previous.recorded_at) || (data.previous.recorded_at === 0 || data.previous.recorded_at > 8_640_000_000_000)
     || !count(data.previous.total_files) || !count(data.previous.total_dirs) || !count(data.previous.total_size)
@@ -34,7 +34,7 @@ export function parseScanComparison(raw: string, expected: Expected): ScanCompar
     || data.previous.total_dirs + data.delta.dirs !== expected.total_dirs
     || data.previous.total_size + data.delta.size !== expected.total_size) throw invalid();
   return {
-    generation: data.generation,
+    serial: expected.serial, generation: data.generation,
     revision: data.revision,
     first: false,
     previous: {

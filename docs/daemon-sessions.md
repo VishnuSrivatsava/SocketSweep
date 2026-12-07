@@ -10,8 +10,9 @@ and there is no fallback to the old shared process/port.
 One Rust `Session` owns the selected device serial, privilege mode, secret,
 loopback endpoint, read-only state, device files, and an unreaped ADB child.
 Only a verified authenticated handshake publishes that session to commands.
-Connection changes/scans/deletion retain their operation lock; cancellation and
-progress acknowledgements retain their separate scan-ID scope.
+Connection changes, scans and deletion take that phone's operation lock, so
+different phones never wait for each other; cancellation and progress
+acknowledgements retain their separate scan-ID scope.
 
 Published sessions live in a registry keyed by ADB serial, and every session
 command names its serial (`init_daemon`, `run_scan`, `ping_daemon`,

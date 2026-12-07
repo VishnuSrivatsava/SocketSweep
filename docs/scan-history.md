@@ -84,7 +84,7 @@ and retained for inspection. Unknown versions are never quarantined or
 rewritten merely because their entry schema differs.
 
 Retention keeps at most ten entries per device/root/mode/policy key, at most
-100 overall, and at most 256 KiB serialized, dropping oldest entries first.
+200 overall (several phones share the file), and at most 256 KiB serialized, dropping oldest entries first.
 Each replacement uses an exclusively created temporary file in the same
 directory, flushes its data, closes it and atomically renames it over the old
 file. A write or rename failure leaves the previous valid file intact. Unix

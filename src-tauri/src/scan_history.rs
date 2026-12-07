@@ -3,7 +3,7 @@
 //! or truncated scans never become baselines.
 use crate::scan_store::Catalog;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -19,7 +19,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub(crate) const COUNTING_SEMANTICS: u32 = 2;
 const FORMAT_VERSION: u32 = 1;
 const MAX_PER_KEY: usize = 10;
-const MAX_ENTRIES: usize = 100;
+// Several phones share one history file, so it keeps more entries overall.
+const MAX_ENTRIES: usize = 200;
 const MAX_FILE_BYTES: usize = 256 * 1024;
 const MAX_SAFE_INTEGER: u64 = (1u64 << 53) - 1;
 const MAX_TIMESTAMP: u64 = 8_640_000_000_000;
@@ -499,17 +500,26 @@ pub(crate) fn prepare_completion(serial: &str, catalog: &Catalog) -> Result<Comp
 struct Noted {
     previous: Option<HistoryEntry>,
 }
-static COMPARISON: Mutex<Option<(String, Noted)>> = Mutex::new(None);
+/// The comparison for each phone's current scan, keyed by ADB serial and
+/// tagged with that scan's generation.
+static COMPARISON: Mutex<BTreeMap<String, (String, Noted)>> = Mutex::new(BTreeMap::new());
 
-pub(crate) fn note_comparison(generation: String, previous: Option<HistoryEntry>) {
+pub(crate) fn note_comparison(serial: &str, generation: String, previous: Option<HistoryEntry>) {
     if let Ok(mut comparison) = COMPARISON.lock() {
-        *comparison = Some((generation, Noted { previous }));
+        comparison.insert(serial.to_string(), (generation, Noted { previous }));
     }
 }
 
-pub(crate) fn clear_comparison() {
+/// Forgets one phone's comparison; other phones keep theirs.
+pub(crate) fn clear_comparison(serial: &str) {
     if let Ok(mut comparison) = COMPARISON.lock() {
-        *comparison = None;
+        comparison.remove(serial);
+    }
+}
+
+pub(crate) fn clear_all_comparisons() {
+    if let Ok(mut comparison) = COMPARISON.lock() {
+        comparison.clear();
     }
 }
 
@@ -548,7 +558,7 @@ pub(crate) fn comparison_json(
     let previous = COMPARISON
         .lock()
         .map_err(|_| "History state is unavailable")?
-        .as_ref()
+        .get(catalog.serial())
         .filter(|(noted_generation, _)| noted_generation.as_str() == generation)
         .map(|(_, noted)| noted.previous.clone())
         .ok_or("No comparison available for this scan")?;
@@ -845,7 +855,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(latest.previous.unwrap().recorded_at, 12);
-        for number in 1..=95u64 {
+        // Ten /sdcard entries plus these overflow the overall bound by five.
+        let others = (MAX_ENTRIES - 5) as u64;
+        for number in 1..=others {
             record(
                 directory.path(),
                 entry(
@@ -873,9 +885,31 @@ mod tests {
             file.entries
                 .iter()
                 .filter(|entry| entry.key.root.starts_with("/root-"))
-                .count(),
-            95
+                .count() as u64,
+            others
         );
+    }
+
+    #[test]
+    fn concurrent_completions_from_different_phones_all_persist() {
+        let directory = Directory::new("concurrent");
+        let serials: Vec<String> = (0..8).map(|index| format!("phone-{index}")).collect();
+        std::thread::scope(|scope| {
+            for (index, serial) in serials.iter().enumerate() {
+                let path = directory.path();
+                scope.spawn(move || {
+                    for round in 0..5u64 {
+                        let at = index as u64 * 100 + round + 1;
+                        record(path, entry(serial, "/sdcard", false, at, at, at)).unwrap();
+                    }
+                });
+            }
+        });
+        let file = parsed(&directory);
+        assert_eq!(file.entries.len(), serials.len() * 5);
+        for serial in &serials {
+            assert_eq!(file.entries.iter().filter(|entry| &entry.key.serial == serial).count(), 5);
+        }
     }
 
     #[test]
@@ -929,9 +963,10 @@ mod tests {
 
     #[test]
     fn comparison_deltas_track_the_live_catalog_and_scope() {
-        let _operation = crate::DAEMON_OPERATION.lock().unwrap();
+        let _operation = crate::TEST_GLOBALS.lock().unwrap();
         let catalog = crate::scan_store::Catalog::new(response(70), "generation-a".into());
         note_comparison(
+            "",
             "generation-a".into(),
             Some(entry("phone", "/fixture", false, 6, 50, 1)),
         );
@@ -952,18 +987,18 @@ mod tests {
         assert!(comparison_json(&catalog, "old", 0).is_err());
         assert!(comparison_json(&catalog, "generation-a", 1).is_err());
         // Another generation's note never serves this catalog.
-        note_comparison("generation-b".into(), None);
+        note_comparison("", "generation-b".into(), None);
         assert!(comparison_json(&catalog, "generation-a", 0).is_err());
-        clear_comparison();
+        clear_comparison("");
         let fresh = crate::scan_store::Catalog::new(response(70), "generation-b".into());
-        note_comparison("generation-b".into(), None);
+        note_comparison("", "generation-b".into(), None);
         let raw = comparison_json(&fresh, "generation-b", 0).unwrap();
         assert_eq!(
             raw,
             include_str!("../../tests/fixtures/scan-history-first.json").trim()
         );
         assert_eq!(serde_json::from_str::<Value>(&raw).unwrap()["first"], true);
-        clear_comparison();
+        clear_comparison("");
         assert!(comparison_json(&fresh, "generation-b", 0).is_err());
     }
 

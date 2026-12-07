@@ -16,12 +16,12 @@ const formatChange = (value: number, unit: (bytes: number) => string): string =>
  * verified completions; queries never rescan the device.
  */
 export function ScanHistory({ scope }: { scope: ScanResponse }) {
-  const { generation, revision, total_files, total_dirs, total_size } = scope;
-  const key = JSON.stringify([generation, revision, total_files, total_dirs, total_size]);
+  const { serial, generation, revision, total_files, total_dirs, total_size } = scope;
+  const key = JSON.stringify([serial, generation, revision, total_files, total_dirs, total_size]);
   const [state, setState] = useState<{ key: string; data?: ScanComparison; error?: string }>({ key: "" });
   useEffect(() => {
     let current = true;
-    void getScanComparison({ generation, revision, total_files, total_dirs, total_size }).then(data => {
+    void getScanComparison({ serial, generation, revision, total_files, total_dirs, total_size }).then(data => {
       if (current) setState({ key, data });
     }).catch(() => {
       // The comparison is context, not a scan result; a failed query must not
@@ -29,7 +29,7 @@ export function ScanHistory({ scope }: { scope: ScanResponse }) {
       if (current) setState({ key, error: "unavailable" });
     });
     return () => { current = false; };
-  }, [generation, revision, total_files, total_dirs, total_size, key]);
+  }, [serial, generation, revision, total_files, total_dirs, total_size, key]);
   const data = state.key === key ? state.data : undefined;
   const error = state.key === key ? state.error : undefined;
   if (!data && !error) return null;

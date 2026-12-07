@@ -4,7 +4,7 @@ import { viewKey, viewReducer } from "./scanView";
 import type { PageCursor, ScanScope } from "./scanView";
 
 export function useScanView(scope: ScanScope, nodeId: number, enabled: boolean) {
-  const { generation, revision } = scope;
+  const { serial, generation, revision } = scope;
   const base = viewKey(scope, nodeId, null);
   const [position, setPosition] = useState<{ base: string; cursor: PageCursor | null }>({ base, cursor: null });
   // Reset synchronously on deletion/rescan/zoom, before the query effect runs.
@@ -31,7 +31,7 @@ export function useScanView(scope: ScanScope, nodeId: number, enabled: boolean) 
     dispatch({ type: "start", request: id, key });
     const queryCursor = cursorDirection !== undefined && cursorNodeId !== undefined
       ? { direction: cursorDirection, node_id: cursorNodeId } : null;
-    void getScanView({ generation, revision }, nodeId, queryCursor).then(page => {
+    void getScanView({ serial, generation, revision }, nodeId, queryCursor).then(page => {
       if (current) dispatch({ type: "success", request: id, page });
     }).catch(error => {
       if (current) dispatch({ type: "error", request: id, error: String(error) });
@@ -39,7 +39,7 @@ export function useScanView(scope: ScanScope, nodeId: number, enabled: boolean) 
     return () => { current = false; };
     // key includes scope, node and cursor; primitive dependencies keep requests
     // stable across equivalent scope/cursor objects while listing every input.
-  }, [key, enabled, retry, generation, revision, nodeId, cursorDirection, cursorNodeId]);
+  }, [key, enabled, retry, serial, generation, revision, nodeId, cursorDirection, cursorNodeId]);
   const rememberFocus = useCallback((key: string, trigger?: HTMLButtonElement) => {
     cancelFocus();
     const container = trigger?.closest("section") ?? trigger?.closest('[role="tree"]')?.parentElement;
@@ -85,9 +85,9 @@ export function useScanView(scope: ScanScope, nodeId: number, enabled: boolean) 
     }
   });
   const go = useCallback((cursor: PageCursor | null, trigger?: HTMLButtonElement) => {
-    rememberFocus(viewKey({ generation, revision }, nodeId, cursor), trigger);
+    rememberFocus(viewKey({ serial, generation, revision }, nodeId, cursor), trigger);
     setPosition({ base, cursor });
-  }, [base, generation, revision, nodeId, rememberFocus]);
+  }, [base, serial, generation, revision, nodeId, rememberFocus]);
   const retryQuery = useCallback((trigger?: HTMLButtonElement) => {
     rememberFocus(key, trigger);
     setRetry(value => value + 1);

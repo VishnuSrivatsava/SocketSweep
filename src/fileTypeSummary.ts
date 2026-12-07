@@ -26,7 +26,7 @@ export function parseFileTypes(raw: string, expected: Expected): FileTypesRespon
   const data: unknown = JSON.parse(raw);
   const invalid = () => new Error("File-type summary does not match this scan");
   if (!object(data) || typeof data.generation !== "string" || !count(data.revision)
-    || !sameScan({ generation: data.generation, revision: data.revision }, expected)
+    || !sameScan({ serial: expected.serial, generation: data.generation, revision: data.revision }, expected)
     || !count(data.total_files) || !count(data.total_size)
     || data.total_files !== expected.total_files || data.total_size !== expected.total_size
     || !Array.isArray(data.categories) || data.categories.length !== FILE_TYPES.length) throw invalid();
@@ -43,5 +43,5 @@ export function parseFileTypes(raw: string, expected: Expected): FileTypesRespon
   const files = ordered.reduce((sum, category) => sum + category.files, 0);
   const size = ordered.reduce((sum, category) => sum + category.size, 0);
   if (!count(files) || !count(size) || files !== data.total_files || size !== data.total_size) throw invalid();
-  return { generation: data.generation, revision: data.revision, total_files: files, total_size: size, categories: ordered };
+  return { serial: expected.serial, generation: data.generation, revision: data.revision, total_files: files, total_size: size, categories: ordered };
 }

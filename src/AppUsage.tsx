@@ -6,22 +6,22 @@ import { formatBytes } from "./formatBytes";
 import { usePagingFocus } from "./usePagingFocus";
 
 export function AppUsage({ scope, busy }: { scope: ScanResponse; busy: boolean }) {
-  const { generation, revision, total_size, errors, skipped } = scope;
+  const { serial, generation, revision, total_size, errors, skipped } = scope;
   const [{ skip, sort }, setPage] = useState<{ skip: number; sort: AppUsageSort }>({ skip: 0, sort: "scanned_size" });
   const [retry, setRetry] = useState(0);
   const pageKey = (offset: number, attempt: number) =>
-    JSON.stringify([generation, revision, total_size, errors, skipped, sort, offset, attempt]);
+    JSON.stringify([serial, generation, revision, total_size, errors, skipped, sort, offset, attempt]);
   const key = pageKey(skip, retry);
   const [state, setState] = useState<{ key: string; data?: AppUsageResponse; error?: string }>({ key: "" });
   useEffect(() => {
     let current = true;
-    void getAppUsage({ generation, revision, total_size, errors, skipped }, skip, sort).then(data => {
+    void getAppUsage({ serial, generation, revision, total_size, errors, skipped }, skip, sort).then(data => {
       if (current) setState({ key, data });
     }).catch(error => {
       if (current) setState({ key, error: String(error) });
     });
     return () => { current = false; };
-  }, [generation, revision, total_size, errors, skipped, skip, sort, key]);
+  }, [serial, generation, revision, total_size, errors, skipped, skip, sort, key]);
   const data = state.key === key ? state.data : undefined;
   const error = state.key === key ? state.error : undefined;
   const { region, rememberFocus } = usePagingFocus(key, data ? "ready" : error ? "error" : "loading");
