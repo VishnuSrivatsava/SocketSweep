@@ -6,10 +6,10 @@ export const checkAdb = () => invoke<string>("check_adb");
 export const startDaemon = (serial: string, rootMode: boolean) =>
   invoke<string>("init_daemon", { serial, rootMode });
 
-export const stopDaemon = () => invoke<string>("stop_daemon");
+export const stopDaemon = (serial: string) => invoke<string>("stop_daemon", { serial });
 
-export async function confirmDaemonShutdown() {
-  const raw = await stopDaemon();
+export async function confirmDaemonShutdown(serial: string) {
+  const raw = await stopDaemon(serial);
   let response: unknown;
   try {
     response = JSON.parse(raw);

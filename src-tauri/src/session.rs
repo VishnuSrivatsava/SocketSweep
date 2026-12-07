@@ -48,6 +48,9 @@ pub(super) struct Connection {
     pub serial: String,
     pub read_only: bool,
     pub scan_directory_errors: bool,
+    /// The phone's own `ro.serialno`, when it reports a usable one. The same
+    /// phone over USB and Wi-Fi has two ADB serials but one hardware serial.
+    pub hardware_serial: Option<String>,
 }
 
 #[cfg(test)]
@@ -60,7 +63,7 @@ impl Connection {
         serial: String,
         read_only: bool,
     ) -> Self {
-        Self { address, token, serial, read_only, scan_directory_errors: true }
+        Self { address, token, serial, read_only, scan_directory_errors: true, hardware_serial: None }
     }
 }
 
@@ -110,6 +113,23 @@ fn require_android_api(output: &str) -> Result<(), String> {
     }
     Ok(())
 }
+
+const MAX_HARDWARE_SERIAL_BYTES: usize = 128;
+
+/// A usable hardware serial, or `None` when the phone reports nothing usable.
+/// Some phones and emulators leave `ro.serialno` empty; those connect without
+/// the duplicate-phone check rather than being refused.
+fn hardware_serial(output: &str) -> Option<String> {
+    let serial = output.trim();
+    (!serial.is_empty()
+        && serial.len() <= MAX_HARDWARE_SERIAL_BYTES
+        && !serial.chars().any(char::is_control))
+        .then(|| serial.to_string())
+}
+
+/// Called with the phone's hardware serial before a session changes anything
+/// on the phone. An error refuses the session.
+pub(super) type HardwareGuard<'a> = &'a dyn Fn(Option<&str>) -> Result<(), String>;
 
 fn bundled_daemon(arm64: &Path, abis: &str) -> Result<PathBuf, String> {
     for abi in abis.trim().split(',').map(str::trim) {
@@ -192,25 +212,40 @@ impl Session {
                 serial,
                 read_only: false,
                 scan_directory_errors: false,
+                hardware_serial: None,
             },
         })
     }
 
+    /// An unstarted session that owns nothing on a phone, so dropping it only
+    /// reports cleanup errors from the missing fixture ADB.
     #[cfg(test)]
-    pub fn test_session() -> Self {
-        let mut session = Self::new(PathBuf::from("fixture-adb"), "fixture-device".into()).unwrap();
+    pub fn test_session_for(serial: &str, hardware_serial: Option<&str>) -> Self {
+        let mut session = Self::new(PathBuf::from("fixture-adb"), serial.into()).unwrap();
         session.privilege = Privilege::Su;
         session.connection.read_only = true;
+        session.connection.hardware_serial = hardware_serial.map(str::to_string);
         session
     }
 
+    #[cfg(test)]
     pub fn start(
         adb: PathBuf,
         daemon: &Path,
         serial: String,
         root_mode: bool,
     ) -> Result<(Self, String), String> {
-        Self::start_configured(adb, daemon, serial, root_mode, None, None)
+        Self::start_guarded(adb, daemon, serial, root_mode, &|_| Ok(()))
+    }
+
+    pub fn start_guarded(
+        adb: PathBuf,
+        daemon: &Path,
+        serial: String,
+        root_mode: bool,
+        guard: HardwareGuard<'_>,
+    ) -> Result<(Self, String), String> {
+        Self::start_configured(adb, daemon, serial, root_mode, None, None, guard)
     }
 
     #[cfg(test)]
@@ -227,7 +262,7 @@ impl Session {
         if !matches!(abi, "arm64-v8a" | "armeabi-v7a" | "x86" | "x86_64") {
             return Err("Unsupported benchmark daemon ABI".into());
         }
-        Self::start_configured(adb, daemon, serial, false, Some(workers), Some(abi))
+        Self::start_configured(adb, daemon, serial, false, Some(workers), Some(abi), &|_| Ok(()))
     }
 
     fn start_configured(
@@ -237,9 +272,10 @@ impl Session {
         root_mode: bool,
         workers: Option<u8>,
         exact_abi: Option<&str>,
+        guard: HardwareGuard<'_>,
     ) -> Result<(Self, String), String> {
         let mut session = Self::new(adb, serial)?;
-        let result = session.start_inner(daemon, root_mode, workers, exact_abi);
+        let result = session.start_inner(daemon, root_mode, workers, exact_abi, guard);
         match result {
             Ok(response) => Ok((session, response)),
             Err(error) => {
@@ -262,12 +298,18 @@ impl Session {
         root_mode: bool,
         workers: Option<u8>,
         exact_abi: Option<&str>,
+        guard: HardwareGuard<'_>,
     ) -> Result<String, String> {
         let deadline = Instant::now() + START_TIMEOUT;
         if !supports_shell_v2(&self.adb(&["features"], None, deadline)?) {
             return Err("The connected device must support ADB shell v2 for owned sessions".into());
         }
         require_android_api(&self.adb(&["shell", "getprop ro.build.version.sdk"], None, deadline)?)?;
+        // Before anything on the phone changes: refuse a phone that already
+        // has a session under another ADB serial (for example USB and Wi-Fi).
+        self.connection.hardware_serial =
+            hardware_serial(&self.adb(&["shell", "getprop ro.serialno"], None, deadline)?);
+        guard(self.connection.hardware_serial.as_deref())?;
         let abis = self.adb(&["shell", "getprop ro.product.cpu.abilist"], None, deadline)?;
         let daemon = if let Some(abi) = exact_abi {
             if !abis.trim().split(',').any(|entry| entry.trim() == abi) {
@@ -489,6 +531,16 @@ mod tests {
     }
 
     #[test]
+    fn hardware_serial_is_skipped_when_unusable() {
+        assert_eq!(hardware_serial("R5CX123\r\n").as_deref(), Some("R5CX123"));
+        assert_eq!(hardware_serial("  emulator-serial  ").as_deref(), Some("emulator-serial"));
+        for output in ["", " \n", "a\u{1b}b", "line\nbreak", &"x".repeat(MAX_HARDWARE_SERIAL_BYTES + 1)] {
+            assert_eq!(hardware_serial(output), None, "accepted {output:?}");
+        }
+        assert!(hardware_serial(&"x".repeat(MAX_HARDWARE_SERIAL_BYTES)).is_some());
+    }
+
+    #[test]
     fn shell_v2_requires_an_exact_feature_line() {
         for output in [
             "shell_v2",
@@ -693,6 +745,31 @@ mod tests {
             assert!(!calls.contains("mkdir") && !calls.contains("push") && !calls.contains("su -c"));
             assert_eq!(device.directories(), 0);
             assert_eq!(device.rows().len(), 1);
+        }
+
+        #[test]
+        fn a_refused_duplicate_phone_never_creates_session_resources() {
+            let device = Device::new();
+            let adb = device.client("wifi", "192.168.1.20:5555");
+            fs::write(adb.parent().unwrap().join("hardware.txt"), "R5CX123\r\n").unwrap();
+            let seen = std::cell::RefCell::new(None);
+            let error = Session::start_guarded(adb.clone(), daemon(), "192.168.1.20:5555".into(), false, &|hardware| {
+                *seen.borrow_mut() = hardware.map(str::to_string);
+                Err("This phone is already connected".into())
+            }).err().expect("duplicate phone accepted");
+            assert!(error.contains("already connected"), "{error}");
+            assert_eq!(seen.borrow().as_deref(), Some("R5CX123"));
+            let calls = fs::read_to_string(adb.parent().unwrap().join("calls.jsonl")).unwrap();
+            assert!(!calls.contains("mkdir") && !calls.contains("push") && !calls.contains("forward"));
+            assert!(!calls.contains("STALE") && !calls.contains("socketsweep-*"), "stale sweep ran: {calls}");
+            assert_eq!(device.directories(), 0);
+            assert_eq!(device.rows().len(), 1);
+            // A started session carries the hardware serial it was checked with.
+            let adb = device.client("usb", "R5CX123");
+            fs::write(adb.parent().unwrap().join("hardware.txt"), "R5CX123\n").unwrap();
+            let (mut session, _) = Session::start(adb, daemon(), "R5CX123".into(), false).unwrap();
+            assert_eq!(session.connection().hardware_serial.as_deref(), Some("R5CX123"));
+            assert!(session.cleanup().is_empty());
         }
 
         #[test]

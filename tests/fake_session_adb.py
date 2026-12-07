@@ -57,6 +57,10 @@ elif args[0] == "shell":
     elif command == "getprop ro.product.cpu.abilist":
         abis = base / "abis.txt"
         print(abis.read_text() if abis.exists() else "arm64-v8a,armeabi-v7a")
+    elif command == "getprop ro.serialno":
+        fail("serialno")
+        hardware = base / "hardware.txt"
+        print(hardware.read_text() if hardware.exists() else "")
     elif command == "getprop ro.build.version.sdk":
         fail("sdk")
         sdk = base / "sdk.txt"

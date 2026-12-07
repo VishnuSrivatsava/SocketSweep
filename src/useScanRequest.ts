@@ -8,7 +8,7 @@ export function useScanRequest(onError: (message: string) => void) {
   const [cancelling, setCancelling] = useState(false);
   const activeScan = useRef<string | null>(null);
 
-  const runScan = useCallback(async (path: string): Promise<ScanResponse> => {
+  const runScan = useCallback(async (serial: string, path: string): Promise<ScanResponse> => {
     const scanId = crypto.randomUUID();
     activeScan.current = scanId;
     setScanProgress(null);
@@ -23,7 +23,7 @@ export function useScanRequest(onError: (message: string) => void) {
       });
     };
     try {
-      const raw = await invoke<string>("run_scan", { path, scanId, onProgress });
+      const raw = await invoke<string>("run_scan", { serial, path, scanId, onProgress });
       return parseScanSummary(JSON.parse(raw));
     } finally {
       if (activeScan.current === scanId) activeScan.current = null;

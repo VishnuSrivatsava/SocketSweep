@@ -13,6 +13,22 @@ Only a verified authenticated handshake publishes that session to commands.
 Connection changes/scans/deletion retain their operation lock; cancellation and
 progress acknowledgements retain their separate scan-ID scope.
 
+Published sessions live in a registry keyed by ADB serial, and every session
+command names its serial (`init_daemon`, `run_scan`, `ping_daemon`,
+`stop_daemon`). A scan records the serial that produced it, so deletes and
+exports go only to that phone's session. Connecting one phone never stops
+another's session, and stopping one drops only that phone's scan. The registry
+holds at most eight sessions. Connecting a serial that already has a session
+asks its daemon for `PING`: a session that answers is refused with an explicit
+message, and one that does not is torn down before the new one starts.
+
+Startup also reads the phone's `ro.serialno` before it changes anything on the
+phone. The same phone over USB and Wi-Fi has two ADB serials but one hardware
+serial, so a second session for a hardware serial that is already connected is
+refused. Phones that report an empty, overlong or control-character
+`ro.serialno` skip this check rather than being refused. Quitting the app ends
+all sessions concurrently; each cleanup keeps its own time budget.
+
 Each connection creates `/data/local/tmp/socketsweep-<random-256-bit-id>/`
 exclusively with mode 0700. It pushes a private `daemon` executable (0700) and
 writes a distinct secret through stdin into `token` (0600). The daemon consumes

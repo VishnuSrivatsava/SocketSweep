@@ -51,9 +51,10 @@ disconnecting duplicate transports; transport-ID selection is not implemented.
 
 Version checks and device discovery are host-wide read-only commands. Session
 startup, privilege checks, file operations, and forwarding cleanup retain the
-selected serial through [owned daemon sessions](daemon-sessions.md). Reconnect
-releases the app's previous session and invalidates scan authority before
-validating the requested device. A new scan gets a new generation; old IDs and
+selected serial through [owned daemon sessions](daemon-sessions.md). Each
+session is kept per serial: connecting a phone leaves other phones' sessions
+alone, and a phone whose session still answers must be disconnected before it
+can connect again. A new scan gets a new generation; old IDs and
 destructive confirmations cannot be reused for a different session. Root mode
 still requires verified read-only root access and never restarts adbd.
 
