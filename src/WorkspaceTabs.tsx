@@ -40,7 +40,7 @@ export function WorkspaceTabs({ tabs, active, locked, onSelect }: {
   };
   return (
     <div role="tablist" aria-label="Connected phones"
-      className="flex items-end gap-1 px-3 pt-2 border-b border-zinc-800/80 overflow-x-auto shrink-0">
+      className="flex items-end gap-1 px-3 pt-1 border-b border-zinc-800/80 overflow-x-auto shrink-0">
       {tabs.map((tab, index) => {
         const selected = tab.serial === active;
         return (
@@ -48,7 +48,7 @@ export function WorkspaceTabs({ tabs, active, locked, onSelect }: {
             aria-selected={selected} aria-controls={workspacePanelId(tab.id)} tabIndex={selected ? 0 : -1}
             disabled={locked && !selected} data-tab-serial={tab.serial ?? ""}
             onClick={() => onSelect(tab.serial)} onKeyDown={event => onKeyDown(event, index)}
-            className={`flex items-center gap-2 max-w-56 shrink-0 rounded-t-lg border border-b-0 px-3 py-1.5 text-xs
+            className={`flex items-center gap-2 max-w-56 shrink-0 rounded-t-lg border border-b-0 px-3 py-1 text-xs
               focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-400 disabled:opacity-50
               ${selected ? "bg-zinc-800 border-zinc-700 text-zinc-100" : "border-transparent text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900"}`}>
             {tab.working && <Spinner size={12} className="shrink-0 text-accent-400" />}
