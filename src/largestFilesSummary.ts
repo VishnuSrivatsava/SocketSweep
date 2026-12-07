@@ -6,13 +6,13 @@ export interface LargestResponse extends ScanScope {
   total_files: number;
   files: Pick<NodeDetail, "node" | "path">[];
 }
-type Expected = Pick<ScanResponse, "generation" | "revision" | "root_path" | "read_only" | "total_files" | "total_size">;
+type Expected = Pick<ScanResponse, "serial" | "generation" | "revision" | "root_path" | "read_only" | "total_files" | "total_size">;
 /** Validate bounded, scoped regular-file rows before rendering action controls. */
 export function parseLargestFiles(raw: string, expected: Expected, limit: number): LargestResponse {
   const data: unknown = JSON.parse(raw);
   const invalid = () => new Error("Largest-files response does not match this scan");
   if (!isRecord(data) || typeof data.generation !== "string" || !isU32(data.revision)
-    || !sameScan({ generation: data.generation, revision: data.revision }, expected)
+    || !sameScan({ serial: expected.serial, generation: data.generation, revision: data.revision }, expected)
     || !isCount(limit) || limit < 1 || limit > 100 || data.limit !== limit
     || !isCount(data.total_files) || data.total_files !== expected.total_files
     || !Array.isArray(data.files) || data.files.length !== Math.min(limit, data.total_files)) throw invalid();
@@ -32,5 +32,5 @@ export function parseLargestFiles(raw: string, expected: Expected, limit: number
     files.push(reference);
   }
   if (files.length === data.total_files && bytes !== expected.total_size) throw invalid();
-  return { generation: data.generation, revision: data.revision, limit, total_files: data.total_files, files };
+  return { serial: expected.serial, generation: data.generation, revision: data.revision, limit, total_files: data.total_files, files };
 }

@@ -22,7 +22,7 @@ export function SearchFiles({ scope, folder, category, active = true, busy, onZo
   onNuke: (id: number, trigger: HTMLButtonElement) => void;
   onExport: (id: number, name: string, size: number) => void;
 }) {
-  const { generation, revision, root_path, read_only, total_size } = scope;
+  const { serial, generation, revision, root_path, read_only, total_size } = scope;
   const [input, setInput] = useState("");
   const [query, setQuery] = useState("");
   const tooLong = input.length > MAX_SEARCH_QUERY_BYTES || utf8.encode(input).length > MAX_SEARCH_QUERY_BYTES;
@@ -31,7 +31,7 @@ export function SearchFiles({ scope, folder, category, active = true, busy, onZo
   const [entireScan, setEntireScan] = useState(false);
   const fileType = category?.kind ?? null;
   const activeFolder = entireScan ? null : folder;
-  const pageScope = JSON.stringify([generation, revision, activeFolder?.id, fileType]);
+  const pageScope = JSON.stringify([serial, generation, revision, activeFolder?.id, fileType]);
   const selectionScope = JSON.stringify([pageScope, query]);
   const selected = selection?.scope === selectionScope ? selection.ids : undefined;
   const selectedCount = selected?.size ?? 0;
@@ -49,13 +49,13 @@ export function SearchFiles({ scope, folder, category, active = true, busy, onZo
   useEffect(() => {
     if (!active || hasReply || (!query && !fileType)) return;
     let current = true;
-    void getSearchResults({ generation, revision, root_path, read_only, total_size }, query, skip, activeFolder, fileType).then(data => {
+    void getSearchResults({ serial, generation, revision, root_path, read_only, total_size }, query, skip, activeFolder, fileType).then(data => {
       if (current) setState({ key, data });
     }).catch(error => {
       if (current) setState({ key, error: String(error) });
     });
     return () => { current = false; };
-  }, [generation, revision, root_path, read_only, total_size, query, skip, activeFolder, fileType, key, active, hasReply]);
+  }, [serial, generation, revision, root_path, read_only, total_size, query, skip, activeFolder, fileType, key, active, hasReply]);
   // Hide the previous query/revision/page synchronously, before its effect cleans up.
   const data = hasReply ? state.data : undefined;
   const error = hasReply ? state.error : undefined;

@@ -12,7 +12,7 @@ import type { AppUsageSort } from "./appUsageSummary";
 import { parseScanComparison } from "./scanComparison";
 
 export async function getLargestFiles(scope: Parameters<typeof parseLargestFiles>[1], limit: number) {
-  const raw = await invoke<string>("get_largest_files", { generation: scope.generation, revision: scope.revision, limit });
+  const raw = await invoke<string>("get_largest_files", { serial: scope.serial, generation: scope.generation, revision: scope.revision, limit });
   return parseLargestFiles(raw, scope, limit);
 }
 
@@ -21,35 +21,36 @@ export async function getSearchResults(
   folder: SearchFolder | null, fileType: FileType | null,
 ) {
   const raw = await invoke<string>("get_search_results", {
-    generation: scope.generation, revision: scope.revision, query, skip, folderId: folder?.id ?? null, fileType,
+    serial: scope.serial, generation: scope.generation, revision: scope.revision, query, skip, folderId: folder?.id ?? null, fileType,
   });
   return parseSearchResults(raw, scope, query, skip, folder, fileType);
 }
 
 export async function getFileTypes(scope: Parameters<typeof parseFileTypes>[1]) {
-  const raw = await invoke<string>("get_file_types", { generation: scope.generation, revision: scope.revision });
+  const raw = await invoke<string>("get_file_types", { serial: scope.serial, generation: scope.generation, revision: scope.revision });
   return parseFileTypes(raw, scope);
 }
 
 export async function getScanComparison(scope: Parameters<typeof parseScanComparison>[1]) {
-  const raw = await invoke<string>("get_scan_comparison", { generation: scope.generation, revision: scope.revision });
+  const raw = await invoke<string>("get_scan_comparison", { serial: scope.serial, generation: scope.generation, revision: scope.revision });
   return parseScanComparison(raw, scope);
 }
 
 export async function getScanView(scope: ScanScope, nodeId: number, cursor: PageCursor | null) {
-  const raw = await invoke<string>("get_scan_view", { generation: scope.generation, revision: scope.revision, nodeId, cursor });
+  const raw = await invoke<string>("get_scan_view", { serial: scope.serial, generation: scope.generation, revision: scope.revision, nodeId, cursor });
   return parseScanView(raw, scope, nodeId);
 }
 
 export async function getScanNode(scope: Parameters<typeof parseNodeDetail>[1], nodeId: number) {
-  const raw = await invoke<string>("get_scan_node", { generation: scope.generation, revision: scope.revision, nodeId });
+  const raw = await invoke<string>("get_scan_node", { serial: scope.serial, generation: scope.generation, revision: scope.revision, nodeId });
   return parseNodeDetail(raw, scope, nodeId);
 }
 
 export async function deleteScanNode(scope: ScanScope, nodeId: number) {
-  const raw = await invoke<string>("delete_item", { generation: scope.generation, revision: scope.revision, nodeId });
+  const raw = await invoke<string>("delete_item", { serial: scope.serial, generation: scope.generation, revision: scope.revision, nodeId });
   const result = parseDeleteResult(JSON.parse(raw));
-  if (result.summary.generation !== scope.generation || result.summary.revision !== scope.revision + 1) {
+  if (result.summary.serial !== scope.serial || result.summary.generation !== scope.generation
+    || result.summary.revision !== scope.revision + 1) {
     throw new Error("Deletion returned an unexpected scan snapshot");
   }
   return result;
@@ -57,7 +58,7 @@ export async function deleteScanNode(scope: ScanScope, nodeId: number) {
 
 
 export async function getAppUsage(scope: Parameters<typeof parseAppUsage>[1], skip: number, sort: AppUsageSort) {
-  const raw = await invoke<string>("get_app_usage", { generation: scope.generation, revision: scope.revision, skip, sort });
+  const raw = await invoke<string>("get_app_usage", { serial: scope.serial, generation: scope.generation, revision: scope.revision, skip, sort });
   return parseAppUsage(raw, scope, skip, sort);
 }
 
@@ -65,7 +66,7 @@ export async function exportScanFile(
   scope: ScanScope, nodeId: number, exportId: string, onProgress: Channel<unknown>,
 ) {
   const raw = await invoke<string>("export_file", {
-    generation: scope.generation, revision: scope.revision, nodeId, exportId, onProgress,
+    serial: scope.serial, generation: scope.generation, revision: scope.revision, nodeId, exportId, onProgress,
   });
   return parseExportResult(JSON.parse(raw));
 }

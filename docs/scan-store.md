@@ -59,10 +59,19 @@ the folder collapses, or the view/snapshot changes.
   session. An obsolete result cannot clear a newer generation. Disconnect
   reports a phone-side shutdown only after its authenticated acknowledgement;
   unreachable or invalid replies clear local state without claiming it stopped.
-- Connection/scan/delete operations share the existing operation lock. Queries
-  take only the store lock, with no network I/O while holding it. Queries see a
-  complete revision or fail as stale. Late UI responses cannot replace newer
-  requests, and old confirmations cannot survive a rescan.
+- Each phone has its own catalog, keyed by ADB serial. Every query, delete and
+  export names the serial along with the generation and revision, and a serial
+  with no current scan is refused ("No scan for this device. Connect it and
+  rescan."). Scan summaries and node details include their serial, and the UI
+  compares all three, so an ID from one phone's scan never acts on another's.
+  Rescanning, stopping or a failed delete on one phone discards only that
+  phone's catalog and comparison.
+- Connection/scan/delete operations take the phone's own operation lock, so one
+  phone's scan never blocks another phone. These locks are created on demand
+  and never removed. Stopping a phone cancels its in-flight scan before taking
+  the lock. Queries take only the store lock, with no network I/O while holding
+  it. Queries see a complete revision or fail as stale. Late UI responses
+  cannot replace newer requests, and old confirmations cannot survive a rescan.
 
 Stream v1 does not encode arbitrary raw-byte names. Non-UTF-8 data is rejected,
 never replaced with a different filename. Accepted names retain their bytes;

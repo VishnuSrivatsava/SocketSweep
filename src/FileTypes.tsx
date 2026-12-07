@@ -13,22 +13,22 @@ export function FileTypes({ scope, busy, onZoom, onNuke, onExport }: {
   onNuke: (id: number, trigger: HTMLButtonElement) => void;
   onExport: (id: number, name: string, size: number) => void;
 }) {
-  const { generation, revision, total_files, total_size } = scope;
+  const { serial, generation, revision, total_files, total_size } = scope;
   const [retry, setRetry] = useState(0);
   const [category, setCategory] = useState<FileType | null>(null);
   const returnFocus = useRef<FileType | null>(null);
   const summary = useRef<HTMLElement>(null);
-  const key = JSON.stringify([generation, revision, total_files, total_size, retry]);
+  const key = JSON.stringify([serial, generation, revision, total_files, total_size, retry]);
   const [state, setState] = useState<{ key: string; data?: FileTypesResponse; error?: string }>({ key: "" });
   useEffect(() => {
     let current = true;
-    void getFileTypes({ generation, revision, total_files, total_size }).then(data => {
+    void getFileTypes({ serial, generation, revision, total_files, total_size }).then(data => {
       if (current) setState({ key, data });
     }).catch(error => {
       if (current) setState({ key, error: String(error) });
     });
     return () => { current = false; };
-  }, [generation, revision, total_files, total_size, key]);
+  }, [serial, generation, revision, total_files, total_size, key]);
   const data = state.key === key ? state.data : undefined;
   const error = state.key === key ? state.error : undefined;
   useLayoutEffect(() => {

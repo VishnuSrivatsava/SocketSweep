@@ -12,7 +12,7 @@ export interface SearchResponse extends ScanScope {
   has_more: boolean;
   results: Pick<NodeDetail, "node" | "path">[];
 }
-type Expected = Pick<ScanResponse, "generation" | "revision" | "root_path" | "read_only" | "total_size">;
+type Expected = Pick<ScanResponse, "serial" | "generation" | "revision" | "root_path" | "read_only" | "total_size">;
 /** Validate bounded, scoped search rows before rendering action controls. */
 export function parseSearchResults(
   raw: string, expected: Expected, query: string, skip: number,
@@ -22,7 +22,7 @@ export function parseSearchResults(
   const folderId = folder?.id ?? null;
   const invalid = () => new Error("Search response does not match this scan");
   if (!isRecord(data) || typeof data.generation !== "string" || !isU32(data.revision)
-    || !sameScan({ generation: data.generation, revision: data.revision }, expected)
+    || !sameScan({ serial: expected.serial, generation: data.generation, revision: data.revision }, expected)
     || typeof data.query !== "string" || data.query !== query
     || !isCount(skip) || !isU32(skip) || !isCount(data.skip) || data.skip !== skip
     || data.folder_id !== folderId || (data.file_type ?? null) !== fileType
@@ -42,6 +42,6 @@ export function parseSearchResults(
     paths.add(path);
     results.push(reference);
   }
-  return { generation: data.generation, revision: data.revision, query, skip, folder_id: folderId,
+  return { serial: expected.serial, generation: data.generation, revision: data.revision, query, skip, folder_id: folderId,
     ...(fileType === null ? {} : { file_type: fileType }), has_more: data.has_more, results };
 }

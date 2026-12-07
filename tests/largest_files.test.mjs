@@ -8,7 +8,7 @@ const url = source => `data:text/javascript;base64,${Buffer.from(source).toStrin
 const scanView = url(transpile(await readFile(new URL("../src/scanView.ts", import.meta.url), "utf8")));
 const source = transpile(await readFile(new URL("../src/largestFilesSummary.ts", import.meta.url), "utf8")).replace('"./scanView"', JSON.stringify(scanView));
 const { parseLargestFiles } = await import(url(source));
-const expected = { generation: "scan-a", revision: 2, root_path: "/fixture", read_only: false, total_files: 2, total_size: 10 };
+const expected = { serial: "phone", generation: "scan-a", revision: 2, root_path: "/fixture", read_only: false, total_files: 2, total_size: 10 };
 const row = (id, name, size) => ({ path: `/fixture/${name}`, node: {
   id, parent_id: 0, name, type: "file", size, counted: true, child_count: 0, can_delete: true,
 } });

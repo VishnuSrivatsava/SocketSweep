@@ -11,6 +11,8 @@ export interface ScanNode {
 }
 export interface ScanResponse {
   status: string;
+  /** The ADB serial of the phone this scan came from. */
+  serial: string;
   generation: string;
   revision: number;
   root_path: string;
@@ -44,6 +46,7 @@ export interface ScanView {
   chart: { node_id: number | null; name: string; size: number }[];
 }
 export interface NodeDetail {
+  serial: string;
   generation: string;
   revision: number;
   node: ScanNode;
@@ -54,7 +57,8 @@ export interface DeleteResult {
   message: string;
   removed: { files: number; dirs: number; size: number };
 }
-export interface ScanScope { generation: string; revision: number }
+/** One phone's scan snapshot. Queries name all three, so none crosses phones. */
+export interface ScanScope { serial: string; generation: string; revision: number }
 /** Shared guards for scan IPC values before feature-specific validation. */
 export const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 export const isCount = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
@@ -146,7 +150,8 @@ export function parseNodeReference(value: unknown, expected: NodeContext): Pick<
 
 export function parseScanSummary(data: unknown): ScanResponse {
   const invalid = () => new Error("Invalid scan summary");
-  if (!isRecord(data) || data.status !== "ok" || typeof data.generation !== "string" || !data.generation
+  if (!isRecord(data) || data.status !== "ok" || typeof data.serial !== "string" || !data.serial
+    || typeof data.generation !== "string" || !data.generation
     || !isU32(data.revision) || typeof data.root_path !== "string" || !data.root_path.startsWith("/")
     || data.root_path.includes("\0") || typeof data.read_only !== "boolean" || !isCount(data.total_size)
     || !isCount(data.total_files) || !isCount(data.total_dirs) || !isCount(data.errors)
@@ -187,17 +192,18 @@ export function parseDeleteResult(data: unknown): DeleteResult {
 /** Validate the fresh detail used by confirmation without accepting UI paths. */
 export function parseNodeDetail(raw: string, expected: ScanScope & NodeContext, nodeId: number): NodeDetail {
   const data: unknown = JSON.parse(raw);
-  if (!isRecord(data) || typeof data.generation !== "string" || !isU32(data.revision) || !isU32(nodeId)
-    || !sameScan({ generation: data.generation, revision: data.revision }, expected)) throw invalidNode();
+  if (!isRecord(data) || typeof data.serial !== "string" || typeof data.generation !== "string"
+    || !isU32(data.revision) || !isU32(nodeId)
+    || !sameScan({ serial: data.serial, generation: data.generation, revision: data.revision }, expected)) throw invalidNode();
   const reference = parseNodeReference(data, expected);
   if (reference.node.id !== nodeId) throw invalidNode();
-  return { generation: data.generation, revision: data.revision, ...reference };
+  return { serial: data.serial, generation: data.generation, revision: data.revision, ...reference };
 }
 export function sameScan(a: ScanScope | null, b: ScanScope): boolean {
-  return a?.generation === b.generation && a.revision === b.revision;
+  return a?.serial === b.serial && a.generation === b.generation && a.revision === b.revision;
 }
 export function viewKey(scope: ScanScope, nodeId: number, cursor: PageCursor | null): string {
-  return JSON.stringify([scope.generation, scope.revision, nodeId, cursor?.direction, cursor?.node_id]);
+  return JSON.stringify([scope.serial, scope.generation, scope.revision, nodeId, cursor?.direction, cursor?.node_id]);
 }
 export interface ViewState {
   request: number;

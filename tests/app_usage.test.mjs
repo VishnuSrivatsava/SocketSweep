@@ -8,7 +8,7 @@ const url = source => `data:text/javascript;base64,${Buffer.from(source).toStrin
 const scanView = url(transpile(await readFile(new URL("../src/scanView.ts", import.meta.url), "utf8")));
 const source = transpile(await readFile(new URL("../src/appUsageSummary.ts", import.meta.url), "utf8")).replace('"./scanView"', JSON.stringify(scanView));
 const { parseAppUsage } = await import(url(source));
-const scope = { generation: "scan", revision: 2, total_size: 15, errors: 1, skipped: 0 };
+const scope = { serial: "phone", generation: "scan", revision: 2, total_size: 15, errors: 1, skipped: 0 };
 const report = () => ({
   ...scope, attributed_size: 10, unattributed_size: 5, total_packages: 2,
   skip: 0, next_skip: null, sort: "package_id",

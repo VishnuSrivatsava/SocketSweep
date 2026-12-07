@@ -8,7 +8,7 @@ const url = source => `data:text/javascript;base64,${Buffer.from(source).toStrin
 const scanView = url(transpile(await readFile(new URL("../src/scanView.ts", import.meta.url), "utf8")));
 const source = transpile(await readFile(new URL("../src/fileTypeSummary.ts", import.meta.url), "utf8")).replace('"./scanView"', JSON.stringify(scanView));
 const { FILE_TYPES, parseFileTypes } = await import(url(source));
-const expected = { generation: "scan-a", revision: 2, total_files: 3, total_size: 15 };
+const expected = { serial: "phone", generation: "scan-a", revision: 2, total_files: 3, total_size: 15 };
 const report = () => ({ ...expected, categories: FILE_TYPES.map(kind => ({ kind,
   files: kind === "images" ? 1 : kind === "no_extension" ? 2 : 0,
   size: kind === "images" ? 5 : kind === "no_extension" ? 10 : 0 })) });

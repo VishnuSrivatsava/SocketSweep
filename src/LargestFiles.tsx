@@ -11,20 +11,20 @@ export function LargestFiles({ scope, busy, onZoom, onNuke, onExport }: {
   onNuke: (id: number, trigger: HTMLButtonElement) => void;
   onExport: (id: number, name: string, size: number) => void;
 }) {
-  const { generation, revision, root_path, read_only, total_files, total_size } = scope;
+  const { serial, generation, revision, root_path, read_only, total_files, total_size } = scope;
   const [limit, setLimit] = useState(25);
   const [retry, setRetry] = useState(0);
-  const key = JSON.stringify([generation, revision, root_path, read_only, total_files, total_size, limit, retry]);
+  const key = JSON.stringify([serial, generation, revision, root_path, read_only, total_files, total_size, limit, retry]);
   const [state, setState] = useState<{ key: string; data?: LargestResponse; error?: string }>({ key: "" });
   useEffect(() => {
     let current = true;
-    void getLargestFiles({ generation, revision, root_path, read_only, total_files, total_size }, limit).then(data => {
+    void getLargestFiles({ serial, generation, revision, root_path, read_only, total_files, total_size }, limit).then(data => {
       if (current) setState({ key, data });
     }).catch(error => {
       if (current) setState({ key, error: String(error) });
     });
     return () => { current = false; };
-  }, [generation, revision, root_path, read_only, total_files, total_size, limit, key]);
+  }, [serial, generation, revision, root_path, read_only, total_files, total_size, limit, key]);
   // Hide the previous revision/limit synchronously, before its effect cleans up.
   const data = state.key === key ? state.data : undefined;
   const error = state.key === key ? state.error : undefined;

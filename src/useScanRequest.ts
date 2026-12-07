@@ -24,7 +24,9 @@ export function useScanRequest(onError: (message: string) => void) {
     };
     try {
       const raw = await invoke<string>("run_scan", { serial, path, scanId, onProgress });
-      return parseScanSummary(JSON.parse(raw));
+      const summary = parseScanSummary(JSON.parse(raw));
+      if (summary.serial !== serial) throw new Error("Scan returned another device's results");
+      return summary;
     } finally {
       if (activeScan.current === scanId) activeScan.current = null;
       setCancelling(false);

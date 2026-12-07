@@ -33,7 +33,7 @@ const directory = (id, name, child_count) => ({ id, parent_id: id - 1, name, chi
 const parent = directory(1, "parent", 2);
 const nested = directory(2, "nested", 1);
 const file = name => ({ id: 3, parent_id: 1, name, child_count: 0, type: "file", size: 1, counted: true, can_delete: false });
-let scope = { generation: "first", revision: 0 };
+let scope = { serial: "phone", generation: "first", revision: 0 };
 let expanded = new Set();
 let deferred = false;
 const pending = [];
@@ -144,7 +144,7 @@ void (async () => {
   query.resolve();
   await waitFor(() => rows().length === 3 && !status(), "Retry did not recover");
 
-  for (const nextScope of [{ generation: "next", revision: 0 }, { generation: "next", revision: 1 }]) {
+  for (const nextScope of [{ serial: "phone", generation: "next", revision: 0 }, { serial: "phone", generation: "next", revision: 1 }]) {
     folder("parent").click();
     await waitFor(() => rows().length === 1, "Scope fixture did not collapse");
     folder("parent").click();

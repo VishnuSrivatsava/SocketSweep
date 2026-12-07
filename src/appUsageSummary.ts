@@ -15,13 +15,13 @@ export interface AppUsageResponse extends ScanScope {
   sort: AppUsageSort;
   packages: PackageUsage[];
 }
-type Expected = Pick<ScanResponse, "generation" | "revision" | "total_size" | "errors" | "skipped">;
+type Expected = Pick<ScanResponse, "serial" | "generation" | "revision" | "total_size" | "errors" | "skipped">;
 
 export function parseAppUsage(raw: string, expected: Expected, skip: number, sort: AppUsageSort): AppUsageResponse {
   const data: unknown = JSON.parse(raw);
   const invalid = () => new Error("Package-folder usage does not match this scan");
   if (!isRecord(data) || typeof data.generation !== "string" || !isCount(data.revision)
-    || !sameScan({ generation: data.generation, revision: data.revision }, expected)
+    || !sameScan({ serial: expected.serial, generation: data.generation, revision: data.revision }, expected)
     || data.total_size !== expected.total_size || data.errors !== expected.errors || data.skipped !== expected.skipped
     || !isCount(data.attributed_size) || !isCount(data.unattributed_size)
     || data.attributed_size + data.unattributed_size !== expected.total_size
@@ -51,7 +51,7 @@ export function parseAppUsage(raw: string, expected: Expected, skip: number, sor
   if (data.next_skip !== next || !isCount(pageBytes) || pageBytes > data.attributed_size
     || (skip === 0 && next === null && pageBytes !== data.attributed_size)) throw invalid();
   return {
-    generation: data.generation, revision: data.revision, total_size: expected.total_size,
+    serial: expected.serial, generation: data.generation, revision: data.revision, total_size: expected.total_size,
     attributed_size: data.attributed_size, unattributed_size: data.unattributed_size,
     total_packages: data.total_packages, errors: expected.errors, skipped: expected.skipped,
     skip, next_skip: next, sort, packages,
