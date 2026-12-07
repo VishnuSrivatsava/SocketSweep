@@ -163,6 +163,9 @@ fn package_folder(path: &str) -> bool {
 }
 
 pub struct Catalog {
+    /// The ADB serial whose session produced this scan; deletes and exports
+    /// go only to that session.
+    serial: String,
     generation: String,
     revision: u32,
     response: Response,
@@ -292,11 +295,19 @@ impl Catalog {
         let children = ChildIndex::new(&response.nodes);
         response.sort_ms += started.elapsed().as_millis() as u64;
         Self {
+            serial: String::new(),
             generation,
             revision: 0,
             response,
             children,
         }
+    }
+    pub fn for_device(mut self, serial: String) -> Self {
+        self.serial = serial;
+        self
+    }
+    pub fn serial(&self) -> &str {
+        &self.serial
     }
     fn scope(&self, generation: &str, revision: u32) -> Result<(), String> {
         if generation != self.generation || revision != self.revision {
@@ -2048,24 +2059,43 @@ mod tests {
         );
     }
     #[test]
-    fn stop_releases_local_authority_on_success_and_unconfirmed_failures() {
+    fn stop_releases_only_that_devices_authority_even_when_unconfirmed() {
         let _operation = crate::DAEMON_OPERATION.lock().unwrap();
-        for outcome in [
-            Ok(r#"{"status":"ok","message":"shutting down"}"#.into()),
-            Err("Phone disconnected".into()),
-            Err("Bundled ADB unavailable".into()),
-        ] {
-            let expected = outcome.clone();
-            *crate::SCAN_STORE.lock().unwrap() =
-                Some(Catalog::new(fixture(&wide(2), true), "generation-a".into()));
-            *crate::SESSION.lock().unwrap() = Some(crate::session::Session::test_session());
-            assert!(crate::active_connection().unwrap().read_only);
-            assert_eq!(crate::finish_stop(outcome), expected);
-            assert!(crate::SCAN_STORE.lock().unwrap().is_none());
-            assert!(crate::SESSION.lock().unwrap().is_none());
-            assert!(crate::active_connection().is_err());
-            assert!(crate::get_scan_view("generation-a".into(), 0, 0, None).is_err());
+        let _guard = crate::tests::SessionsReset;
+        let catalog = |serial: &str| Some(Catalog::new(fixture(&wide(2), true), "generation-a".into()).for_device(serial.into()));
+        crate::sessions().unwrap().extend([
+            ("phone-a".to_string(), crate::session::Session::test_session_for("phone-a", None)),
+            ("phone-b".to_string(), crate::session::Session::test_session_for("phone-b", None)),
+        ]);
+        *crate::SCAN_STORE.lock().unwrap() = catalog("phone-a");
+        assert!(crate::active_connection("phone-a").unwrap().read_only);
+        // The fixture daemon is unreachable: shutdown is unconfirmed, yet the
+        // app still drops its own authority for that phone.
+        assert!(crate::stop_session("phone-a").is_err());
+        assert!(crate::SCAN_STORE.lock().unwrap().is_none());
+        assert!(crate::active_connection("phone-a").is_err());
+        assert!(crate::get_scan_view("generation-a".into(), 0, 0, None).is_err());
+        assert!(crate::active_connection("phone-b").is_ok());
+        // Stopping one phone never discards another phone's scan.
+        *crate::SCAN_STORE.lock().unwrap() = catalog("phone-b");
+        assert_eq!(crate::stop_session("phone-a").unwrap_err(), "No active daemon session");
+        assert!(crate::get_scan_view("generation-a".into(), 0, 0, None).is_ok());
+        assert!(crate::stop_session("phone-b").is_err());
+        assert!(crate::SCAN_STORE.lock().unwrap().is_none());
+        assert!(crate::sessions().unwrap().is_empty());
+    }
+    #[test]
+    fn quitting_ends_every_session_and_scan() {
+        let _operation = crate::DAEMON_OPERATION.lock().unwrap();
+        let _reset = crate::tests::SessionsReset;
+        for serial in ["a", "b", "c"] {
+            crate::publish_session(serial.into(), crate::tests::fixture(serial, None)).unwrap();
         }
+        *crate::SCAN_STORE.lock().unwrap() =
+            Some(Catalog::new(fixture(&wide(2), true), "generation-a".into()).for_device("b".into()));
+        crate::clear_sessions();
+        assert!(crate::sessions().unwrap().is_empty());
+        assert!(crate::SCAN_STORE.lock().unwrap().is_none());
     }
     #[test]
     fn response_writer_is_bounded_even_when_serialization_escapes_expand() {

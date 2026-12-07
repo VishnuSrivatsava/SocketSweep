@@ -43,12 +43,21 @@ export function useScanSession(pushToast: PushToast, addLog: (message: string) =
     if (message !== "Scan cancelled") setLastError(message);
   }, []);
   const { scanProgress, cancelling, runScan, cancelScan } = useScanRequest(pushToast);
-  const requestScan = useCallback((path: string) => {
+  // The ADB serial of this window's session. Every session command names it,
+  // so the backend never has to guess which phone a request is for.
+  const connectedSerial = useRef<string | null>(null);
+  const requestScan = useCallback((serial: string, path: string) => {
     snapshot.current = null;
     confirmationRequest.current += 1;
     setConfirmDelete(null);
-    return runScan(path);
+    return runScan(serial, path);
   }, [runScan]);
+  /** Ends this window's session; the caller decides what a failure means. */
+  const endSession = useCallback(() => {
+    const serial = connectedSerial.current;
+    connectedSerial.current = null;
+    return serial ? stopDaemon(serial) : Promise.reject(new Error("No active daemon session"));
+  }, []);
 
   // ── Connect flow ────────────────────────────────────────────────────────
   const handleConnect = useCallback(async () => {
@@ -57,6 +66,7 @@ export function useScanSession(pushToast: PushToast, addLog: (message: string) =
     setLastError(null);
     setPhase("connecting");
     const scanPath = rootMode ? rootPath : "/sdcard";
+    const serial = selectedSerial;
     let initialized = false;
     try {
       setStatusText("Checking ADB…");
@@ -65,15 +75,16 @@ export function useScanSession(pushToast: PushToast, addLog: (message: string) =
       addLog(`[ADB] Found: ${adbVersion}`);
 
       setStatusText(rootMode ? "Requesting root access…" : "Pushing daemon to device…");
-      addLog(`[ADB] Starting an owned daemon session on ${selectedSerial}...`);
-      await startDaemon(selectedSerial, rootMode);
+      addLog(`[ADB] Starting an owned daemon session on ${serial}...`);
+      await startDaemon(serial, rootMode);
+      connectedSerial.current = serial;
       initialized = true;
       addLog("[SOCKET] Daemon started and connected via TCP tunnel!");
 
       setPhase("scanning");
       setStatusText(`Scanning ${scanPath} …`);
       addLog(`[SCAN] Requesting ${scanPath}${rootMode ? " with read-only root access" : ""}...`);
-      const parsed = await requestScan(scanPath);
+      const parsed = await requestScan(serial, scanPath);
 
       snapshot.current = parsed;
       setScanData(parsed);
@@ -83,7 +94,7 @@ export function useScanSession(pushToast: PushToast, addLog: (message: string) =
       if (phases) addLog(phases);
     } catch (err: unknown) {
       if (initialized) {
-        try { await stopDaemon(); } catch { /* show the original connection error */ }
+        try { await endSession(); } catch { /* show the original connection error */ }
       }
       const message = err instanceof Error ? err.message : String(err);
       pushToast(message.split("\n", 1)[0], message === "Scan cancelled" ? "info" : "error");
@@ -93,18 +104,19 @@ export function useScanSession(pushToast: PushToast, addLog: (message: string) =
     } finally {
       actionPending.current = false;
     }
-  }, [pushToast, addLog, rootMode, rootPath, requestScan, selectedSerial, deviceReady, reportFailure]);
+  }, [pushToast, addLog, rootMode, rootPath, requestScan, endSession, selectedSerial, deviceReady, reportFailure]);
 
   // ── Rescan ──────────────────────────────────────────────────────────────
   const handleRescan = useCallback(async () => {
-    if (!scanData || actionPending.current) return;
+    const serial = connectedSerial.current;
+    if (!scanData || !serial || actionPending.current) return;
     actionPending.current = true;
     const scanPath = scanData.root_path;
     setPhase("scanning");
     setStatusText(`Re-scanning ${scanPath} …`);
     addLog(`[SCAN] Re-scanning ${scanPath}...`);
     try {
-      const parsed = await requestScan(scanPath);
+      const parsed = await requestScan(serial, scanPath);
       snapshot.current = parsed;
       setScanData(parsed);
       setPhase("result");
@@ -117,14 +129,14 @@ export function useScanSession(pushToast: PushToast, addLog: (message: string) =
       addLog(`${message === "Scan cancelled" ? "[SCAN]" : "[ERROR]"} ${message}`);
       // The failed generation is not an authoritative deletion root. Clear
       // old results rather than offering actions backed by an invalid scan.
-      try { await stopDaemon(); } catch { /* retain the scan error */ }
+      try { await endSession(); } catch { /* retain the scan error */ }
       setScanData(null);
       reportFailure(message);
       setPhase("setup");
     } finally {
       actionPending.current = false;
     }
-  }, [pushToast, addLog, scanData, requestScan, reportFailure]);
+  }, [pushToast, addLog, scanData, requestScan, endSession, reportFailure]);
 
   // ── Disconnect ──────────────────────────────────────────────────────────
   const handleDisconnect = useCallback(async () => {
@@ -136,7 +148,10 @@ export function useScanSession(pushToast: PushToast, addLog: (message: string) =
     setConfirmDelete(null);
     addLog("[SOCKET] Disconnecting daemon...");
     try {
-      await confirmDaemonShutdown();
+      const serial = connectedSerial.current;
+      connectedSerial.current = null;
+      if (!serial) throw new Error("No active daemon session");
+      await confirmDaemonShutdown(serial);
       pushToast("Daemon shutdown acknowledged", "info");
       addLog("[SOCKET] Daemon acknowledged shutdown. App disconnected.");
     } catch (err) {
@@ -192,14 +207,14 @@ export function useScanSession(pushToast: PushToast, addLog: (message: string) =
       addLog(`[ERROR] Delete failed: ${message}`);
       // The daemon may have partially deleted a directory before reporting an
       // error. Discard its snapshot; never offer a blind retry with stale IDs.
-      try { await stopDaemon(); } catch { /* retain the deletion error */ }
+      try { await endSession(); } catch { /* retain the deletion error */ }
       reportFailure(`Delete failed: ${message}. Reconnect and rescan before continuing.`);
       setPhase("setup");
     } finally {
       actionPending.current = false;
       setBusy(false);
     }
-  }, [confirmDelete, pushToast, addLog, reportFailure]);
+  }, [confirmDelete, pushToast, addLog, reportFailure, endSession]);
 
   const cancelDelete = () => {
     confirmationRequest.current += 1;

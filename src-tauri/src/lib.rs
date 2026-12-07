@@ -29,6 +29,7 @@ mod device_watch;
 mod devices;
 use export::ExportProgress;
 use std::process::Command;
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -48,8 +49,21 @@ fn invalidate_scan() -> Result<(), String> {
     Ok(())
 }
 
-/// A published session owns all connection state and cleanup authority.
-static SESSION: Mutex<Option<session::Session>> = Mutex::new(None);
+/// Drops the scan only if it came from `serial`; another phone's scan stays.
+fn invalidate_scan_from(serial: &str) -> Result<(), String> {
+    let mut store = SCAN_STORE.lock().map_err(|_| "Scan state is unavailable")?;
+    if store.as_ref().is_some_and(|catalog| catalog.serial() == serial) {
+        *store = None;
+        drop(store);
+        scan_history::clear_comparison();
+    }
+    Ok(())
+}
+
+/// Published sessions by ADB serial. Each owns its connection state and
+/// cleanup authority; connecting one phone never touches another's session.
+static SESSIONS: Mutex<BTreeMap<String, session::Session>> = Mutex::new(BTreeMap::new());
+const MAX_CONCURRENT_SESSIONS: usize = 8;
 // Keep connection changes, scans, and deletes in order across async commands.
 static DAEMON_OPERATION: Mutex<()> = Mutex::new(());
 
@@ -211,15 +225,22 @@ fn adb_with_input_timeout(adb_path: &std::path::Path, args: &[&str], input: Opti
 
 // ── TCP helper ──────────────────────────────────────────────────────────────
 
-/// Send a one-line command to the daemon and read the full response.
-fn active_connection() -> Result<session::Connection, String> {
-    SESSION.lock().map_err(|_| "Session state is unavailable")?
-        .as_ref().map(session::Session::connection)
+fn sessions() -> Result<std::sync::MutexGuard<'static, BTreeMap<String, session::Session>>, String> {
+    SESSIONS.lock().map_err(|_| "Session state is unavailable".into())
+}
+
+fn session_connection(serial: &str) -> Result<Option<session::Connection>, String> {
+    Ok(sessions()?.get(serial).map(session::Session::connection))
+}
+
+fn active_connection(serial: &str) -> Result<session::Connection, String> {
+    session_connection(serial)?
         .ok_or_else(|| "No active daemon session. Connect your device first.".into())
 }
 
-fn daemon_command(cmd: &str) -> Result<String, String> {
-    let connection = active_connection()?;
+/// Send a one-line command to the daemon and read the full response.
+fn daemon_command(serial: &str, cmd: &str) -> Result<String, String> {
+    let connection = active_connection(serial)?;
     daemon_command_at(connection.address, cmd, &connection.token, TCP_READ_TIMEOUT)
 }
 
@@ -348,16 +369,75 @@ fn watch_devices(app: tauri::AppHandle, on_change: Channel<()>) -> Result<(), St
 #[tauri::command(async)]
 fn init_daemon(app: tauri::AppHandle, serial: String, root_mode: Option<bool>) -> Result<String, String> {
     let _operation = DAEMON_OPERATION.lock().map_err(|_| "Daemon state is unavailable")?;
-    // Reconnect can release only this app's previous session. An unconfirmed
-    // remote stop still clears local authority before a fresh session starts.
-    let _ = stop_daemon_inner();
     let adb_path = get_bundled_binary(&app, "adb")?;
     let daemon = get_bundled_binary(&app, "daemon")?;
+    prepare_session_slot(&serial, |connection| {
+        daemon_command_at(connection.address, "PING", &connection.token, Duration::from_secs(3))
+            .and_then(|response| require_ok(&response).map(|_| ()))
+    })?;
     adb(&adb_path, &["version"])?;
     devices::require_selected(&adb_path, &serial)?;
-    let (session, response) = session::Session::start(adb_path, &daemon, serial, root_mode.unwrap_or(false))?;
-    *SESSION.lock().map_err(|_| "Session state is unavailable")? = Some(session);
+    let guard = |hardware: Option<&str>| -> Result<(), String> {
+        require_new_hardware(&*sessions()?, &serial, hardware)
+    };
+    let (session, response) = session::Session::start_guarded(
+        adb_path, &daemon, serial.clone(), root_mode.unwrap_or(false), &guard,
+    )?;
+    publish_session(serial, session)?;
     Ok(response)
+}
+
+/// Makes room for a session on `serial`. A session that still answers PING is
+/// refused rather than replaced; one that does not is torn down first.
+fn prepare_session_slot(
+    serial: &str,
+    alive: impl FnOnce(&session::Connection) -> Result<(), String>,
+) -> Result<(), String> {
+    if let Some(connection) = session_connection(serial)? {
+        if alive(&connection).is_ok() {
+            return Err(format!("{serial} is already connected in SocketSweep. Disconnect it before connecting again."));
+        }
+        // The daemon is gone; a failed remote shutdown is expected here.
+        let _ = stop_session(serial);
+    }
+    if sessions()?.len() >= MAX_CONCURRENT_SESSIONS {
+        return Err(format!("SocketSweep can connect at most {MAX_CONCURRENT_SESSIONS} devices at once. Disconnect one first."));
+    }
+    Ok(())
+}
+
+/// Refuses a phone whose hardware serial already has a session under another
+/// ADB serial, such as the same phone over USB and Wi-Fi.
+fn require_new_hardware(
+    sessions: &BTreeMap<String, session::Session>,
+    serial: &str,
+    hardware: Option<&str>,
+) -> Result<(), String> {
+    let Some(hardware) = hardware else { return Ok(()) };
+    match sessions.iter().find(|(other, session)| {
+        other.as_str() != serial && session.connection().hardware_serial.as_deref() == Some(hardware)
+    }) {
+        Some((other, _)) => Err(format!(
+            "This phone is already connected in SocketSweep as {other}. Disconnect that connection first."
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Publishes a started session. A serial that was taken or a full registry
+/// in the meantime drops (and so cleans up) the new session instead.
+fn publish_session(serial: String, session: session::Session) -> Result<(), String> {
+    let mut sessions = sessions()?;
+    if sessions.contains_key(&serial) {
+        return Err(format!("{serial} is already connected in SocketSweep."));
+    }
+    if sessions.len() >= MAX_CONCURRENT_SESSIONS {
+        return Err(format!("SocketSweep can connect at most {MAX_CONCURRENT_SESSIONS} devices at once."));
+    }
+    let hardware = session.connection().hardware_serial;
+    require_new_hardware(&sessions, &serial, hardware.as_deref())?;
+    sessions.insert(serial, session);
+    Ok(())
 }
 
 // Cancellation deliberately bypasses DAEMON_OPERATION: otherwise it would
@@ -436,6 +516,7 @@ fn cancel_scan(scan_id: String) -> Result<(), String> {
 #[tauri::command(async)]
 fn run_scan(
     app: tauri::AppHandle,
+    serial: String,
     path: Option<String>,
     scan_id: String,
     on_progress: Channel<ScanProgress>,
@@ -455,8 +536,7 @@ fn run_scan(
     let effective_root = path
         .filter(|p| !p.is_empty())
         .unwrap_or_else(|| "/sdcard".into());
-    let connection = active_connection()?;
-    let serial = connection.serial.clone();
+    let connection = active_connection(&serial)?;
     let command = if connection.scan_directory_errors {
         "SCAN_DETAIL"
     } else {
@@ -530,7 +610,7 @@ fn run_scan(
         }
         // Public snapshot generations are independent of the secret daemon token.
         let generation = new_random_id()?;
-        let catalog = scan_store::Catalog::new(response, generation.clone());
+        let catalog = scan_store::Catalog::new(response, generation.clone()).for_device(serial.clone());
         let json = catalog.summary_json()?;
         let history_entry = scan_history::prepare_completion(&serial, &catalog);
         // Serialize bounded metadata before publishing deletion authority.
@@ -586,15 +666,15 @@ fn data_directory_for_build(directory: std::path::PathBuf, debug_build: bool) ->
 }
 
 #[tauri::command(async)]
-fn ping_daemon() -> Result<String, String> {
+fn ping_daemon(serial: String) -> Result<String, String> {
     let _operation = DAEMON_OPERATION.lock().map_err(|_| "Daemon state is unavailable")?;
-    daemon_command("PING")
+    daemon_command(&serial, "PING")
 }
 
 #[tauri::command(async)]
-fn stop_daemon() -> Result<String, String> {
+fn stop_daemon(serial: String) -> Result<String, String> {
     let _operation = DAEMON_OPERATION.lock().map_err(|_| "Daemon state is unavailable")?;
-    stop_daemon_inner()
+    stop_session(&serial)
 }
 
 fn confirm_shutdown(response: &str) -> Result<(), String> {
@@ -605,28 +685,35 @@ fn confirm_shutdown(response: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn clear_session() -> Result<(), String> {
-    invalidate_scan()?;
-    let session = SESSION.lock().map_err(|_| "Session state is unavailable")?.take();
-    drop(session); // release the lock before bounded remote cleanup
-    Ok(())
+/// Removes `serial`'s session and its scan; other phones are untouched.
+fn take_session(serial: &str) -> Result<Option<session::Session>, String> {
+    invalidate_scan_from(serial)?;
+    Ok(sessions()?.remove(serial))
 }
 
-fn finish_stop(result: Result<String, String>) -> Result<String, String> {
-    clear_session()?;
-    result
+/// Ends every session at once. Each cleanup has its own bounded budget, so
+/// quitting with several phones takes about as long as with one.
+fn clear_sessions() {
+    let all = match SESSIONS.lock() {
+        Ok(mut sessions) => std::mem::take(&mut *sessions),
+        Err(_) => return,
+    };
+    let _ = invalidate_scan();
+    std::thread::scope(|scope| {
+        for (_, session) in all {
+            scope.spawn(move || drop(session));
+        }
+    });
 }
 
-fn stop_daemon_inner() -> Result<String, String> {
-    invalidate_scan()?;
-    let mut session = SESSION.lock().map_err(|_| "Session state is unavailable")?
-        .take().ok_or("No active daemon session")?;
+fn stop_session(serial: &str) -> Result<String, String> {
+    let mut session = take_session(serial)?.ok_or("No active daemon session")?;
     let connection = session.connection();
     let response = daemon_command_at(connection.address, "SHUTDOWN", &connection.token, Duration::from_secs(3));
     // EOF also retires this exact process after an unreachable/rejected reply,
     // but cleanup cannot substitute for the remote acknowledgement in the UI.
     for error in session.cleanup() { eprintln!("Session cleanup incomplete: {error}"); }
-    finish_stop(response.and_then(|response| { confirm_shutdown(&response)?; Ok(response) }))
+    response.and_then(|response| { confirm_shutdown(&response)?; Ok(response) })
 }
 
 #[tauri::command(async)]
@@ -711,14 +798,12 @@ fn delete_item(generation: String, revision: u32, node_id: u32) -> Result<String
     let _operation = DAEMON_OPERATION
         .lock()
         .map_err(|_| "Daemon state is unavailable")?;
-    let plan = {
+    let (plan, serial) = {
         let store = SCAN_STORE.lock().map_err(|_| "Scan state is unavailable")?;
-        store
-            .as_ref()
-            .ok_or("Scan your device before deleting files.")?
-            .prepare_delete(&generation, revision, node_id)?
+        let catalog = store.as_ref().ok_or("Scan your device before deleting files.")?;
+        (catalog.prepare_delete(&generation, revision, node_id)?, catalog.serial().to_string())
     };
-    let response = daemon_command(&format!("DELETE {}", plan.path));
+    let response = daemon_command(&serial, &format!("DELETE {}", plan.path));
     let mut store = SCAN_STORE.lock().map_err(|_| "Scan state is unavailable")?;
     scan_store::finish_delete(&mut store, &plan, response)
 }
@@ -739,16 +824,9 @@ async fn export_file(
     // shared state, and the documented recheck points carry its correctness.
     let (plan, binding) = {
         let store = SCAN_STORE.lock().map_err(|_| "Scan state is unavailable")?;
-        let plan = store
-            .as_ref()
-            .ok_or("Scan your device before exporting files.")?
-            .prepare_export(&generation, revision, node_id)?;
-        let connection = SESSION
-            .lock()
-            .map_err(|_| "Session state is unavailable")?
-            .as_ref()
-            .map(|session| session.connection())
-            .ok_or("No active daemon session. Connect your device first.")?;
+        let catalog = store.as_ref().ok_or("Scan your device before exporting files.")?;
+        let plan = catalog.prepare_export(&generation, revision, node_id)?;
+        let connection = active_connection(catalog.serial())?;
         (
             plan,
             export::SessionBinding {
@@ -797,11 +875,7 @@ async fn export_file(
         return Err("Export cancelled".into());
     }
     let recheck = || {
-        let current = SESSION
-            .lock()
-            .map_err(|_| "Session state is unavailable")?
-            .as_ref()
-            .map(|session| session.connection());
+        let current = session_connection(&binding.serial)?;
         export::binding_matches(current.as_ref(), &binding)?;
         SCAN_STORE
             .lock()
@@ -907,7 +981,7 @@ pub fn run() {
                         if let Some(socket) = &export.socket { let _ = socket.shutdown(Shutdown::Both); }
                     }
                 }
-                let _ = clear_session();
+                clear_sessions();
             }
         });
 }
@@ -915,6 +989,70 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Empties the session registry and scan when a test ends, even on panic.
+    /// Hold `DAEMON_OPERATION` while using it: the registry is process-wide.
+    pub(crate) struct SessionsReset;
+    impl Drop for SessionsReset {
+        fn drop(&mut self) {
+            if let Ok(mut sessions) = SESSIONS.lock() { sessions.clear(); }
+            if let Ok(mut store) = SCAN_STORE.lock() { *store = None; }
+        }
+    }
+
+    pub(crate) fn fixture(serial: &str, hardware: Option<&str>) -> session::Session {
+        session::Session::test_session_for(serial, hardware)
+    }
+
+    #[test]
+    fn connecting_refuses_a_live_session_and_replaces_a_dead_one() {
+        let _operation = DAEMON_OPERATION.lock().unwrap();
+        let _reset = SessionsReset;
+        publish_session("phone".into(), fixture("phone", None)).unwrap();
+        publish_session("other".into(), fixture("other", None)).unwrap();
+        let error = prepare_session_slot("phone", |_| Ok(())).unwrap_err();
+        assert!(error.contains("already connected"), "{error}");
+        assert!(sessions().unwrap().contains_key("phone"));
+        // A session whose daemon no longer answers is torn down, and only it.
+        prepare_session_slot("phone", |_| Err("Connection refused".into())).unwrap();
+        assert!(!sessions().unwrap().contains_key("phone"));
+        assert!(sessions().unwrap().contains_key("other"));
+        // A duplicate that slipped in while the new session started is refused.
+        assert!(publish_session("other".into(), fixture("other", None)).is_err());
+    }
+
+    #[test]
+    fn the_same_phone_cannot_connect_twice_under_different_serials() {
+        let _operation = DAEMON_OPERATION.lock().unwrap();
+        let _reset = SessionsReset;
+        publish_session("R5CX123".into(), fixture("R5CX123", Some("R5CX123"))).unwrap();
+        let wifi = "192.168.1.20:5555";
+        let error = require_new_hardware(&sessions().unwrap(), wifi, Some("R5CX123")).unwrap_err();
+        assert!(error.contains("R5CX123"), "{error}");
+        assert!(publish_session(wifi.into(), fixture(wifi, Some("R5CX123"))).is_err());
+        // Other phones, and phones that report no hardware serial, connect.
+        publish_session("emulator-5554".into(), fixture("emulator-5554", None)).unwrap();
+        publish_session("emulator-5556".into(), fixture("emulator-5556", None)).unwrap();
+        publish_session("pixel".into(), fixture("pixel", Some("PIXEL1"))).unwrap();
+        // Reconnecting a serial is not a duplicate of itself.
+        assert!(require_new_hardware(&sessions().unwrap(), "pixel", Some("PIXEL1")).is_ok());
+        assert_eq!(sessions().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn session_count_is_capped() {
+        let _operation = DAEMON_OPERATION.lock().unwrap();
+        let _reset = SessionsReset;
+        for index in 0..MAX_CONCURRENT_SESSIONS {
+            let serial = format!("phone-{index}");
+            prepare_session_slot(&serial, |_| unreachable!()).unwrap();
+            publish_session(serial.clone(), fixture(&serial, None)).unwrap();
+        }
+        let error = prepare_session_slot("one-more", |_| unreachable!()).unwrap_err();
+        assert!(error.contains(&MAX_CONCURRENT_SESSIONS.to_string()), "{error}");
+        assert!(publish_session("one-more".into(), fixture("one-more", None)).is_err());
+        assert_eq!(sessions().unwrap().len(), MAX_CONCURRENT_SESSIONS);
+    }
 
     #[test]
     fn root_access_is_explicit_and_verified_without_restarting_adbd() {

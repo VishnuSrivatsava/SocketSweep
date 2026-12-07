@@ -151,6 +151,7 @@
         return "Mock daemon";
       }
       if (command === "run_scan") {
+        check(args.serial === activeDevice, `Scan targeted ${args.serial}, not the connected ${activeDevice}`);
         if (failScan) { failScan = false; throw "Fixture rescan failure"; }
         if (holdScan) {
           holdScan = false;
@@ -175,6 +176,7 @@
         return;
       }
       if (command === "stop_daemon") {
+        check(args.serial === activeDevice, `Stop targeted ${args.serial}, not the connected ${activeDevice}`);
         await pause(150);
         unavailable = true;
         if (stopOutcome === "unreachable") throw "No Android device detected";

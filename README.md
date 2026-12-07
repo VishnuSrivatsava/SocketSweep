@@ -212,7 +212,7 @@ sequenceDiagram
     R->>A: adb devices -l
     R-->>U: Serials, models and states
     U->>R: invoke("init_daemon", { serial, rootMode })
-    R->>A: Release only this app's previous session
+    R->>D: PING this serial's existing session, if any (live: refuse; dead: release)
     R->>A: Revalidate the chosen serial with adb devices -l
     R->>A: -s serial: private directory, binary and startup secret
     R->>A: -s serial: shell -T launch, allocate device port
@@ -223,7 +223,7 @@ sequenceDiagram
     R-->>U: Connected to selected serial
     
     %% Scan Phase
-    U->>R: invoke("run_scan", { path, scanId, onProgress })
+    U->>R: invoke("run_scan", { serial, path, scanId, onProgress })
     R->>D: TCP Send: `SCAN_STREAM /sdcard\n`
     Note over D: Bounded POSIX Traversal
     loop During traversal
