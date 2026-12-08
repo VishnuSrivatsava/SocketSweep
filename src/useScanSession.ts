@@ -1,5 +1,5 @@
-import { useState, useCallback, useMemo, useRef } from "react";
-import { checkAdb, startDaemon } from "./daemonIpc";
+import { useState, useCallback, useEffect, useMemo, useRef } from "react";
+import { adoptSessions, checkAdb, startDaemon } from "./daemonIpc";
 import { useDevices } from "./useDevices";
 import type { DeviceWorkspaceSpec, PushToast, WorkspaceStatus } from "./useDeviceWorkspace";
 import { tabLabels } from "./WorkspaceTabs";
@@ -20,8 +20,14 @@ export function useScanSession(pushToast: PushToast, addLog: (message: string) =
   const [activeSerial, setActiveSerial] = useState<string | null>(null);
   const [statuses, setStatuses] = useState<Record<string, WorkspaceStatus>>({});
   const [connecting, setConnecting] = useState(false);
-  const deviceSelection = useDevices(activeSerial === null && !connecting, addLog);
-  const { serial: selectedSerial, ready: deviceReady, devices } = deviceSelection;
+  // Discovery runs while Setup is shown, and also until it has answered once:
+  // a reload that reopens a phone's tab still needs its model for the title.
+  const [discovered, setDiscovered] = useState(false);
+  const deviceSelection = useDevices((activeSerial === null || !discovered) && !connecting, addLog);
+  const { serial: selectedSerial, ready: deviceReady, devices, loading: discovering } = deviceSelection;
+  useEffect(() => {
+    if (!discovering) setDiscovered(true);
+  }, [discovering]);
   const [rootMode, setRootMode] = useState(false);
   const [rootPath, setRootPath] = useState("/data");
   // The last failure that closed a phone's tab or stopped a connection. Toasts
@@ -34,10 +40,35 @@ export function useScanSession(pushToast: PushToast, addLog: (message: string) =
   const connected = useRef(new Set<string>());
   const nextWorkspace = useRef(0);
   const connectedSerials = useMemo(() => new Set(workspaces.map(workspace => workspace.serial)), [workspaces]);
+  // A phone taken over after a reload has no model until discovery lists it.
   const labels = useMemo(() => {
-    const titles = tabLabels(workspaces.map(workspace => ({ serial: workspace.serial, label: workspace.model })));
+    const titles = tabLabels(workspaces.map(workspace => ({ serial: workspace.serial, label: workspace.model
+      ?? (devices.find(device => device.serial === workspace.serial)?.model?.trim() || "Android device") })));
     return new Map(workspaces.map((workspace, index) => [workspace.serial, titles[index]]));
-  }, [workspaces]);
+  }, [workspaces, devices]);
+
+  // ── Reload recovery ─────────────────────────────────────────────────────
+  // Rust keeps sessions across a window reload. Take them over, so each phone
+  // can be used or disconnected again instead of refusing to reconnect.
+  const adoptionStarted = useRef(false);
+  useEffect(() => {
+    if (adoptionStarted.current) return;
+    adoptionStarted.current = true;
+    void adoptSessions().then(sessions => {
+      const fresh = sessions.filter(session => !connected.current.has(session.serial));
+      if (!fresh.length) return;
+      const specs = fresh.map(session => {
+        connected.current.add(session.serial);
+        addLog(`[${session.serial}] [SOCKET] Took over the session left by the previous window${session.scan ? "" : `; rescanning ${session.scanRoot}`}.`);
+        return { id: ++nextWorkspace.current, serial: session.serial, model: null, scanPath: session.scanRoot,
+          rootMode: session.readOnly, adopted: session.scan };
+      });
+      setWorkspaces(list => [...list, ...specs]);
+      setActiveSerial(current => current ?? specs[0].serial);
+    }, (err: unknown) => {
+      addLog(`[SOCKET] Could not check for sessions left by a previous window: ${err instanceof Error ? err.message : String(err)}`);
+    });
+  }, [addLog]);
 
   // ── Connect flow ────────────────────────────────────────────────────────
   const handleConnect = useCallback(async () => {
@@ -58,7 +89,7 @@ export function useScanSession(pushToast: PushToast, addLog: (message: string) =
       log("[SOCKET] Daemon started and connected via TCP tunnel!");
       connected.current.add(serial);
       const id = ++nextWorkspace.current;
-      setWorkspaces(list => [...list, { id, serial, model, scanPath, rootMode }]);
+      setWorkspaces(list => [...list, { id, serial, model, scanPath, rootMode, adopted: null }]);
       // Open the new tab unless the user has already moved to another one.
       setActiveSerial(current => current === null ? serial : current);
     } catch (err: unknown) {

@@ -16,10 +16,12 @@ export type PushToast = (message: string, type?: Toast["type"]) => void;
 export interface DeviceWorkspaceSpec {
   id: number;
   serial: string;
-  /** The model, or a generic name. Display text only, never an identifier. */
-  model: string;
+  /** The model, or null if unknown. Display text only, never an identifier. */
+  model: string | null;
   scanPath: string;
   rootMode: boolean;
+  /** A finished scan taken over from a previous window; null starts a scan. */
+  adopted: ScanResponse | null;
 }
 
 export type WorkspacePhase = "scanning" | "result" | "ending";
@@ -55,20 +57,20 @@ export function useDeviceWorkspace(
   addLog: (message: string) => void,
   onEnded: (spec: DeviceWorkspaceSpec, label: string, failure: string | null) => void,
 ) {
-  const { serial, scanPath, rootMode } = spec;
+  const { serial, scanPath, rootMode, adopted } = spec;
   // Read when a message is shown, so a scan that started before another phone
   // of the same model connected still names the right tab.
   const labelRef = useRef(label);
   useEffect(() => { labelRef.current = label; }, [label]);
   const toast = useCallback<PushToast>((message, type) => pushToast(`${labelRef.current}: ${message}`, type), [pushToast]);
   const log = useCallback((message: string) => addLog(`[${serial}] ${message}`), [addLog, serial]);
-  const [phase, setPhase] = useState<WorkspacePhase>("scanning");
+  const [phase, setPhase] = useState<WorkspacePhase>(adopted ? "result" : "scanning");
   const [statusText, setStatusText] = useState(`Scanning ${scanPath} …`);
-  const [scanData, setScanData] = useState<ScanResponse | null>(null);
-  const snapshot = useRef<ScanResponse | null>(null);
+  const [scanData, setScanData] = useState<ScanResponse | null>(adopted);
+  const snapshot = useRef<ScanResponse | null>(adopted);
   const [busy, setBusy] = useState(false);
   // The first scan starts on mount, so the workspace begins with its guard held.
-  const actionPending = useRef(true);
+  const actionPending = useRef(adopted === null);
   const confirmationRequest = useRef(0);
   const [confirmDelete, setConfirmDelete] = useState<(NodeDetail & { trigger: HTMLButtonElement }) | null>(null);
   const activeRef = useRef(active);
@@ -123,8 +125,9 @@ export function useDeviceWorkspace(
     }
   }, [serial, rootMode, runScan, toast, log, end]);
 
-  // StrictMode replays mount effects; the ref keeps this to one scan.
-  const started = useRef(false);
+  // StrictMode replays mount effects; the ref keeps this to one scan. An
+  // adopted scan is already finished.
+  const started = useRef(adopted !== null);
   useEffect(() => {
     if (started.current) return;
     started.current = true;

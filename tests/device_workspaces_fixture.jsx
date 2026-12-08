@@ -20,7 +20,7 @@ const node = (id, parent_id, name, size, directory = false) => ({
   child_count: directory ? 200 : 0, can_delete: id !== 0,
 });
 const phone = (prefix) => ({
-  prefix, session: false, generation: 0, revision: 0, hold: false, held: null, failDelete: false,
+  prefix, session: false, generation: 0, revision: 0, hold: false, held: null, failDelete: false, scanned: false, scanRoot: null,
   folder: Array.from({ length: 200 }, (_, i) => node(1001 + i, 1, `${prefix}-nested-${i}`, 1)),
   root: [node(1, 0, "DCIM", 200, true), ...Array.from({ length: 299 }, (_, i) => node(i + 2, 0, `${prefix}-file-${i}`, 1))],
 });
@@ -67,6 +67,7 @@ const finishScan = serial => {
   const p = phones[serial];
   p.generation++;
   p.revision = 0;
+  p.scanned = true;
   return JSON.stringify(summary(serial));
 };
 const release = serial => {
@@ -89,6 +90,14 @@ window.__TAURI_INTERNALS__ = {
     if (command === "list_devices") { await pause(30); return devices; }
     if (command === "watch_devices") return null;
     if (command === "check_adb") return "Mock ADB";
+    if (command === "adopt_sessions") {
+      // Like Rust: the previous window's scans are cancelled. A reloaded page
+      // never hears back, so the held reply is dropped rather than settled.
+      return Object.entries(phones).filter(([, p]) => p.session).map(([serial, p]) => {
+        if (p.held) { p.held = null; p.scanned = false; }
+        return { serial, read_only: false, scan_root: p.scanRoot, scan: p.scanned ? JSON.stringify(summary(serial)) : null };
+      });
+    }
     const p = phones[args.serial];
     if (command === "init_daemon") {
       check(p && !p.session, `Duplicate or unknown session for ${args.serial}`);
@@ -98,10 +107,13 @@ window.__TAURI_INTERNALS__ = {
     check(p?.session, `${command} targeted ${args.serial}, which has no session`);
     if (command === "stop_daemon") {
       p.session = false;
+      p.scanned = false;
       await pause(50);
       return JSON.stringify({ status: "ok", message: "shutting down" });
     }
     if (command === "run_scan") {
+      p.scanned = false;
+      p.scanRoot = args.path;
       if (!p.hold) return finishScan(args.serial);
       p.hold = false;
       return new Promise((resolve, reject) => { p.held = { resolve, reject }; });
@@ -147,13 +159,14 @@ const connect = async serial => {
   await waitFor(() => tab(serial) && panel(serial), `No tab opened for ${serial}`);
 };
 
-const root = createRoot(document.getElementById("root"));
+let root = createRoot(document.getElementById("root"));
 const report = async (passed, error) => {
   await fetch("/report", { method: "POST", body: JSON.stringify({ fixture: "device-workspaces", passed, error, ipc_calls: calls.length,
     checks: passed ? ["one scan per workspace under StrictMode", "tab per phone with scanning status", "connected phone blocked in setup",
       "same-model tab labels", "background scan completion", "hidden workspaces inert", "zoom, paging and scroll kept across tabs",
       "no refetch on tab switch", "tabs locked during confirmation", "delete failure ends only its phone", "background failure keeps the current tab",
-      "setup failure badge", "device-labelled toasts and serial-tagged logs", "keyboard tab navigation", "last disconnect removes tabs"] : undefined }) });
+      "setup failure badge", "device-labelled toasts and serial-tagged logs", "reload adopts finished and scanning phones",
+      "adopted phones get model titles and disconnect", "keyboard tab navigation", "last disconnect removes tabs"] : undefined }) });
 };
 
 void (async () => {
@@ -250,6 +263,35 @@ void (async () => {
     && !$("#toast-container").textContent.includes("second line"), "Toast did not name its phone");
   check($("#terminal-log").textContent.includes(`[${B}] [ERROR] Fixture scan failure`)
     && $("#terminal-log").textContent.includes(`[${A}] [SCAN] Complete!`), "Logs were not tagged with serials");
+
+  // A reload while A has results and B is scanning: the new window takes both
+  // over without reconnecting. A keeps its scan; B rescans the same folder.
+  setupTab().click();
+  await waitFor(setupReady, "Setup did not return before the reload");
+  phones[B].hold = true;
+  await connect(B);
+  const beforeReload = calls.length;
+  root.unmount();
+  root = createRoot(document.getElementById("root"));
+  root.render(<StrictMode><App /></StrictMode>);
+  await waitFor(() => tab(A) && tab(B), "Reload did not reopen both phones");
+  await waitFor(() => selected(tab(A)) && rowsIn(panel(A)).length === 129, "A's adopted results did not show");
+  await waitFor(() => !tab(B).querySelector(".animate-spin"), "B's rescan after the reload did not finish");
+  const reloaded = calls.slice(beforeReload);
+  check(reloaded.filter(call => call.command === "adopt_sessions").length === 1, "The reloaded window adopted more than once");
+  check(!reloaded.some(call => call.command === "init_daemon" || (call.command === "run_scan" && call.args.serial === A)),
+    "The reload reconnected phones or rescanned a finished scan");
+  check(reloaded.filter(call => call.command === "run_scan" && call.args.serial === B && call.args.path === "/sdcard").length === 1,
+    "B did not rescan its folder exactly once");
+  await waitFor(() => tab(A).textContent === "Pixel 8 · …AAAA" && tab(B).textContent === "Pixel 8 · …BBBB", "Adopted tabs did not get model titles");
+  check($("#terminal-log").textContent.includes(`[${A}] [SOCKET] Took over the session left by the previous window.`)
+    && $("#terminal-log").textContent.includes(`[${B}] [SOCKET] Took over the session left by the previous window; rescanning /sdcard.`),
+  "Adoption was not logged");
+  tab(B).click();
+  await waitFor(() => shown(B) && rowsIn(panel(B)).length === 129, "B's rescanned results did not show");
+  panel(B).querySelector("#btn-disconnect").click();
+  await waitFor(() => !tab(B) && selected(setupTab()), "An adopted phone did not disconnect");
+  check(!phones[B].session && phones[A].session, "Disconnecting adopted B touched A");
 
   // Arrow keys move between tabs.
   tab(A).focus();

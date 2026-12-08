@@ -78,6 +78,8 @@ pub(super) struct Session {
     local_port: Option<u16>,
     forward_attempted: bool,
     connection: Connection,
+    /// The folder the latest scan asked for, so a reloaded window can rescan it.
+    scan_root: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -171,6 +173,14 @@ impl Session {
         self.connection.clone()
     }
 
+    pub fn note_scan_root(&mut self, root: &str) {
+        self.scan_root = Some(root.to_string());
+    }
+
+    pub fn scan_root(&self) -> Option<&str> {
+        self.scan_root.as_deref()
+    }
+
     fn adb(
         &self,
         args: &[&str],
@@ -214,6 +224,7 @@ impl Session {
                 scan_directory_errors: false,
                 hardware_serial: None,
             },
+            scan_root: None,
         })
     }
 

@@ -1714,6 +1714,42 @@ mod tests {
         assert!(crate::get_scan_view("phone-b".into(), "generation-b".into(), 0, 0, None).is_ok());
     }
     #[test]
+    fn a_reloaded_window_adopts_each_session_and_cancels_orphaned_work() {
+        let _globals = crate::TEST_GLOBALS.lock().unwrap();
+        let _reset = crate::tests::SessionsReset;
+        for serial in ["phone-a", "phone-b"] {
+            crate::publish_session(serial.into(), crate::tests::fixture(serial, None)).unwrap();
+        }
+        crate::sessions().unwrap().get_mut("phone-a").unwrap().note_scan_root("/sdcard/DCIM");
+        crate::scan_stores().unwrap().insert("phone-a".into(),
+            Catalog::new(fixture(&wide(2), false), "generation-a".into()).for_device("phone-a".into()));
+        // Work the previous window started, which nothing can now receive.
+        let scan = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let export = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        crate::ACTIVE_SCANS.lock().unwrap().insert("orphan-scan".into(), crate::ActiveScan {
+            serial: "phone-b".into(), cancelled: scan.clone(), progress_pending: Default::default(), socket: None,
+        });
+        crate::ACTIVE_EXPORTS.lock().unwrap().insert("orphan-export".into(), crate::export::ActiveExport {
+            cancelled: export.clone(), progress_pending: Default::default(), socket: None,
+        });
+        let adopted = crate::adopt_sessions().unwrap();
+        crate::ACTIVE_SCANS.lock().unwrap().clear();
+        crate::ACTIVE_EXPORTS.lock().unwrap().clear();
+        assert!(scan.load(std::sync::atomic::Ordering::SeqCst) && export.load(std::sync::atomic::Ordering::SeqCst));
+        let adopted: Value = serde_json::to_value(adopted).unwrap();
+        assert_eq!(adopted.as_array().unwrap().len(), 2);
+        assert_eq!(adopted[0]["serial"], "phone-a");
+        assert_eq!(adopted[0]["read_only"], true);
+        assert_eq!(adopted[0]["scan_root"], "/sdcard/DCIM");
+        let summary: Value = serde_json::from_str(adopted[0]["scan"].as_str().unwrap()).unwrap();
+        assert_eq!((summary["serial"].as_str(), summary["generation"].as_str()), (Some("phone-a"), Some("generation-a")));
+        assert_eq!(adopted[1]["serial"], "phone-b");
+        assert!(adopted[1]["scan"].is_null() && adopted[1]["scan_root"].is_null());
+        // Adopting changes nothing: both sessions and A's scan stay usable.
+        assert_eq!(crate::sessions().unwrap().len(), 2);
+        assert!(crate::get_scan_view("phone-a".into(), "generation-a".into(), 0, 0, None).is_ok());
+    }
+    #[test]
     fn a_failed_delete_discards_only_that_phones_scan() {
         let _globals = crate::TEST_GLOBALS.lock().unwrap();
         let _reset = crate::tests::SessionsReset;

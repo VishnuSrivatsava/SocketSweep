@@ -150,6 +150,7 @@
         return null;
       }
       if (command === "check_adb") return "Mock ADB " + "x".repeat(20000);
+      if (command === "adopt_sessions") return [];
       if (command === "init_daemon") {
         check(listedDevices.some(device => device.serial === args.serial && device.state === "device"), "Selected device disconnected before startup\nfixture startup details <stderr>");
         activeDevice = args.serial;
