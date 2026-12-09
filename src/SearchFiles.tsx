@@ -12,7 +12,7 @@ const isSelectableFile = (node: ScanNode) => node.type === "file" && node.counte
 const MAX_SEARCH_QUERY_BYTES = 255;
 const utf8 = new TextEncoder();
 
-export function SearchFiles({ scope, folder, category, active = true, busy, onZoom, onNuke, onNukeSelected, onExport }: {
+export function SearchFiles({ scope, folder, category, active = true, busy, onZoom, onNuke, onNukeSelected, onExport, onExportSelected }: {
   scope: ScanResponse;
   folder: SearchFolder | null;
   category?: { kind: FileType; clear: () => void };
@@ -23,6 +23,8 @@ export function SearchFiles({ scope, folder, category, active = true, busy, onZo
   /** Reviews every selected file in one delete dialog. */
   onNukeSelected?: (ids: number[], trigger: HTMLButtonElement) => void;
   onExport: (id: number, name: string, size: number) => void;
+  /** Saves every selected file into one chosen folder. */
+  onExportSelected?: (ids: number[]) => void;
 }) {
   const { serial, generation, revision, root_path, read_only, total_size } = scope;
   const [input, setInput] = useState("");
@@ -147,6 +149,9 @@ export function SearchFiles({ scope, folder, category, active = true, busy, onZo
           className="text-accent-400 hover:underline">{pageSelected ? "Deselect this page" : "Select this page"}</button>}
         {selectedCount > 0 && <button type="button" disabled={busy} onClick={clearSelection}
           className="text-accent-400 hover:underline">Clear selection</button>}
+        {selectedCount > 0 && onExportSelected && !read_only && <button type="button" id="search-save-selected" disabled={busy}
+          onClick={() => onExportSelected([...(selected ?? [])])}
+          className="text-accent-400 hover:underline disabled:text-zinc-600">Save selected</button>}
         {selectedCount > 0 && onNukeSelected && !read_only && <button type="button" id="search-delete-selected" disabled={busy}
           onClick={event => onNukeSelected([...(selected ?? [])], event.currentTarget)}
           className="text-red-400 hover:underline disabled:text-zinc-600">Delete selected</button>}

@@ -46,6 +46,11 @@ pub(crate) struct ExportProgress {
     pub stage: &'static str,
     pub bytes_copied: u64,
     pub total_bytes: u64,
+    /// In a bulk export: which file (from 1) of how many is being saved.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub item: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub items: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -192,6 +197,8 @@ fn progress_stage(
         stage,
         bytes_copied,
         total_bytes,
+        item: None,
+        items: None,
     })
     .map_err(|e| format!("Cannot deliver export progress: {e}"))
 }
@@ -469,6 +476,29 @@ fn copy_no_clobber(part: &Path, destination: &Path) -> Result<(), String> {
     }
 }
 
+/// One file published by the export flow.
+struct Saved {
+    name: String,
+    path: String,
+    size: u64,
+    sha256: String,
+    caveat: Option<String>,
+}
+
+impl Saved {
+    fn json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "name": self.name,
+            "path": self.path,
+            "size": self.size,
+            "sha256": self.sha256,
+        })
+    }
+}
+
+const READ_ONLY_EXPORT: &str =
+    "Export is unavailable in read-only root sessions; scan in normal mode instead.";
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_export(
     destination: PathBuf,
@@ -480,13 +510,29 @@ pub(crate) fn run_export(
     send: ProgressSink<'_>,
     recheck: &dyn Fn() -> Result<(), String>,
 ) -> Result<String, String> {
+    let saved = save_file(destination, plan, binding, export_id, cancelled, progress_pending, send, recheck)?;
+    let mut result = saved.json();
+    result["status"] = "saved".into();
+    result["caveat"] = saved.caveat.into();
+    Ok(result.to_string())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn save_file(
+    destination: PathBuf,
+    plan: &crate::scan_store::ExportPlan,
+    binding: &SessionBinding,
+    export_id: &str,
+    cancelled: &AtomicBool,
+    progress_pending: &AtomicBool,
+    send: ProgressSink<'_>,
+    recheck: &dyn Fn() -> Result<(), String>,
+) -> Result<Saved, String> {
     // Client-side echo of the daemon's policy refusal: export eligibility
     // follows the shell-readable shared-storage policy even when the scan
     // itself ran with root access.
     if binding.read_only {
-        return Err(
-            "Export is unavailable in read-only root sessions; scan in normal mode instead.".into(),
-        );
+        return Err(READ_ONLY_EXPORT.into());
     }
     validate_destination(&destination)?;
     let directory = destination
@@ -556,15 +602,153 @@ pub(crate) fn run_export(
     #[cfg(not(unix))]
     let durability: Option<String> = None;
 
-    let result = serde_json::json!({
+    Ok(Saved {
+        name: destination.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
+        path: destination.display().to_string(),
+        size: plan.size,
+        sha256: digest,
+        caveat: durability,
+    })
+}
+
+/// Longest file name, in bytes, that every supported filesystem accepts.
+const MAX_FILE_NAME_BYTES: usize = 255;
+
+/// A phone file name made safe to create on any desktop filesystem: path
+/// separators, characters Windows forbids and control characters become `_`,
+/// trailing dots and spaces are dropped, and Windows device names get a `_`
+/// prefix. Applied on every platform so a folder saves the same way anywhere.
+pub(crate) fn portable_file_name(name: &str) -> String {
+    let mut clean: String = name
+        .chars()
+        .map(|c| if c.is_control() || "/\\:*?\"<>|".contains(c) { '_' } else { c })
+        .collect();
+    while clean.ends_with(['.', ' ']) {
+        clean.pop();
+    }
+    if clean.is_empty() {
+        return "file".into();
+    }
+    let device = clean.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+    let reserved = matches!(device.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (device.len() == 4
+            && (device.starts_with("COM") || device.starts_with("LPT"))
+            && device.as_bytes()[3].is_ascii_digit());
+    if reserved {
+        clean.insert(0, '_');
+    }
+    clean
+}
+
+/// `stem` + `suffix` + `extension`, shortening the stem on a character
+/// boundary so the whole name fits the filesystem limit.
+fn fitted_name(stem: &str, suffix: &str, extension: &str) -> String {
+    let room = MAX_FILE_NAME_BYTES.saturating_sub(suffix.len() + extension.len());
+    let mut end = stem.len().min(room);
+    while !stem.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{suffix}{extension}", &stem[..end])
+}
+
+/// A fresh destination in `folder` for a file named `name`: the portable name
+/// itself, else `name (2).ext`, `name (3).ext`… Names already given out in
+/// this export are skipped case-insensitively, because the destination
+/// filesystem may ignore case. An existing entry, symlinks included, is never
+/// chosen; the no-clobber commit still guards against one appearing later.
+pub(crate) fn fresh_destination(
+    folder: &Path,
+    name: &str,
+    taken: &mut std::collections::HashSet<String>,
+) -> Result<PathBuf, String> {
+    let clean = portable_file_name(name);
+    let (stem, extension) = match clean.rfind('.') {
+        Some(dot) if dot > 0 && clean.len() - dot <= 32 => clean.split_at(dot),
+        _ => (clean.as_str(), ""),
+    };
+    for copy in 1..=999_u32 {
+        let suffix = if copy == 1 { String::new() } else { format!(" ({copy})") };
+        let candidate = fitted_name(stem, &suffix, extension);
+        if !taken.insert(candidate.to_lowercase()) {
+            continue;
+        }
+        match std::fs::symlink_metadata(folder.join(&candidate)) {
+            Ok(_) => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(folder.join(candidate));
+            }
+            Err(error) => return Err(format!("Cannot check the export destination: {error}")),
+        }
+    }
+    Err(format!("Too many files named {clean} already exist in the chosen folder."))
+}
+
+/// Saves several scanned files into one chosen folder, in order, each through
+/// the same staged, verified, no-clobber flow as a single export. Progress
+/// counts bytes across every file. The first failure stops the run; files
+/// already saved stay, and the error says how many there were.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_bulk_export(
+    folder: &Path,
+    plans: &[crate::scan_store::ExportPlan],
+    binding: &SessionBinding,
+    export_id: &str,
+    cancelled: &AtomicBool,
+    progress_pending: &AtomicBool,
+    send: ProgressSink<'_>,
+    recheck: &dyn Fn() -> Result<(), String>,
+) -> Result<String, String> {
+    if binding.read_only {
+        return Err(READ_ONLY_EXPORT.into());
+    }
+    if !folder.is_dir() {
+        return Err("Choose an existing folder to save into.".into());
+    }
+    let count = u32::try_from(plans.len()).map_err(|_| "Too many files selected.")?;
+    let total = plans.iter().fold(0_u64, |sum, plan| sum.saturating_add(plan.size));
+    // The staging name is never a destination.
+    let mut taken = std::collections::HashSet::from([
+        format!(".socketsweep-export-{export_id}.part").to_lowercase(),
+    ]);
+    let mut saved: Vec<Saved> = Vec::with_capacity(plans.len());
+    let mut offset = 0_u64;
+    for (index, plan) in plans.iter().enumerate() {
+        let item = index as u32 + 1;
+        let forward = |progress: ExportProgress| {
+            send(ExportProgress {
+                bytes_copied: offset.saturating_add(progress.bytes_copied),
+                total_bytes: total,
+                item: Some(item),
+                items: Some(count),
+                ..progress
+            })
+        };
+        let step = progress_stage(cancelled, progress_pending, &forward, export_id, "transferring", 0, 0)
+            .and_then(|()| fresh_destination(folder, &plan.name, &mut taken))
+            .and_then(|destination| {
+                save_file(destination, plan, binding, export_id, cancelled, progress_pending, &forward, recheck)
+            });
+        match step {
+            Ok(file) => {
+                offset = offset.saturating_add(file.size);
+                saved.push(file);
+            }
+            Err(error) if saved.is_empty() => return Err(error),
+            Err(error) => {
+                return Err(format!("Saved {} of {count} files, then stopped: {error}", saved.len()));
+            }
+        }
+    }
+    let caveat = saved.iter().find_map(|file| file.caveat.clone());
+    Ok(serde_json::json!({
         "status": "saved",
-        "name": destination.file_name().map(|name| name.to_string_lossy()).unwrap_or_default(),
-        "path": destination.display().to_string(),
-        "size": plan.size,
-        "sha256": digest,
-        "caveat": durability,
-    });
-    Ok(result.to_string())
+        "folder": folder.display().to_string(),
+        "count": count,
+        "size": total,
+        "files": saved.iter().map(Saved::json).collect::<Vec<_>>(),
+        "caveat": caveat,
+    })
+    .to_string())
 }
 
 #[cfg(test)]
@@ -1376,4 +1560,178 @@ mod tests {
         std::fs::remove_dir_all(&destination_dir).unwrap();
     }
     } // confinement
+
+
+    // ── bulk export ───────────────────────────────────────────────────────
+    #[test]
+    fn bulk_names_are_portable_and_never_reuse_an_existing_name() {
+        assert_eq!(portable_file_name("a:b?c*.txt"), "a_b_c_.txt");
+        assert_eq!(portable_file_name("x\\y<z>|\"w\u{7}"), "x_y_z___w_");
+        assert_eq!(portable_file_name("notes. . "), "notes");
+        assert_eq!(portable_file_name("..."), "file");
+        assert_eq!(portable_file_name("con.txt"), "_con.txt");
+        assert_eq!(portable_file_name("LPT1"), "_LPT1");
+        assert_eq!(portable_file_name("console.txt"), "console.txt");
+        assert_eq!(portable_file_name(".nomedia"), ".nomedia");
+
+        let directory = temp_dir("bulk-names");
+        std::fs::write(directory.join("photo.jpg"), b"existing").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("missing", directory.join("photo (2).jpg")).unwrap();
+        let mut taken = std::collections::HashSet::new();
+        let name = |taken: &mut _, name| {
+            fresh_destination(&directory, name, taken).unwrap().file_name().unwrap().to_string_lossy().into_owned()
+        };
+        #[cfg(unix)]
+        assert_eq!(name(&mut taken, "photo.jpg"), "photo (3).jpg");
+        assert_eq!(name(&mut taken, "PHOTO.jpg"), if cfg!(unix) { "PHOTO (4).jpg" } else { "PHOTO (3).jpg" });
+        assert_eq!(name(&mut taken, "fresh.mp4"), "fresh.mp4");
+        assert_eq!(name(&mut taken, "fresh.mp4"), "fresh (2).mp4");
+        assert_eq!(name(&mut taken, ".nomedia"), ".nomedia");
+        let long = format!("{}.txt", "é".repeat(200));
+        let first = name(&mut taken, &long);
+        let second = name(&mut taken, &long);
+        assert!(first.len() <= 255 && second.len() <= 255, "{} {}", first.len(), second.len());
+        assert!(second.ends_with(" (2).txt"), "{second}");
+        assert!(std::fs::read(directory.join("photo.jpg")).unwrap() == b"existing");
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    /// Serves one `READ` per connection from `files` (path → bytes); a path
+    /// missing from the map gets a `source_unavailable` refusal. Every path
+    /// requested is recorded in order.
+    fn bulk_daemon(files: Vec<(String, Vec<u8>)>) -> (std::net::SocketAddr, Arc<Mutex<Vec<String>>>) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let seen = requests.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { return };
+                let mut reader = BufReader::new(stream);
+                let (mut auth, mut command) = (String::new(), String::new());
+                if reader.read_line(&mut auth).is_err() || reader.read_line(&mut command).is_err() {
+                    continue;
+                }
+                let path = command.trim_end().trim_start_matches("READ ").to_string();
+                seen.lock().unwrap().push(path.clone());
+                let mut stream = reader.into_inner();
+                match files.iter().find(|(candidate, _)| *candidate == path) {
+                    Some((_, bytes)) => {
+                        let _ = stream.write_all(format!(
+                            "{{\"status\":\"ok\",\"size\":{},\"uid\":2000,\"read_only\":false}}\n",
+                            bytes.len()
+                        ).as_bytes());
+                        let _ = stream.write_all(bytes);
+                    }
+                    None => {
+                        let _ = stream.write_all(b"{\"status\":\"error\",\"code\":\"source_unavailable\",\"message\":\"gone\"}\n");
+                    }
+                }
+                let _ = stream.shutdown(Shutdown::Both);
+            }
+        });
+        (address, requests)
+    }
+
+    fn bulk_plan(path: &str, name: &str, size: u64) -> crate::scan_store::ExportPlan {
+        crate::scan_store::ExportPlan {
+            generation: "generation-a".into(),
+            revision: 0,
+            path: path.into(),
+            name: name.into(),
+            size,
+        }
+    }
+
+    #[test]
+    fn bulk_export_saves_every_file_in_order_and_counts_progress_across_them() {
+        let (address, requests) = bulk_daemon(vec![
+            ("/sdcard/a/song.mp3".into(), b"first".to_vec()),
+            ("/sdcard/b/song.mp3".into(), b"second!".to_vec()),
+            ("/sdcard/c/what?.txt".into(), b"third".to_vec()),
+        ]);
+        let directory = temp_dir("bulk-flow");
+        std::fs::write(directory.join("song.mp3"), b"keep me").unwrap();
+        let mut binding = binding();
+        binding.address = address;
+        let plans = [
+            bulk_plan("/sdcard/a/song.mp3", "song.mp3", 5),
+            bulk_plan("/sdcard/b/song.mp3", "song.mp3", 7),
+            bulk_plan("/sdcard/c/what?.txt", "what?.txt", 5),
+        ];
+        let progress = Mutex::new(Vec::new());
+        let pending = AtomicBool::new(false);
+        let record = |update: ExportProgress| {
+            progress.lock().unwrap().push((update.bytes_copied, update.total_bytes, update.item, update.items));
+            pending.store(false, Ordering::SeqCst);
+            Ok(())
+        };
+        let result = run_bulk_export(
+            &directory, &plans, &binding, "bulk-export-1", &AtomicBool::new(false), &pending, &record, &|| Ok(()),
+        )
+        .unwrap();
+        let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+        assert_eq!(result["count"], 3);
+        assert_eq!(result["size"], 17);
+        let names: Vec<_> = result["files"].as_array().unwrap().iter().map(|file| file["name"].as_str().unwrap().to_string()).collect();
+        assert_eq!(names, ["song (2).mp3", "song (3).mp3", "what_.txt"]);
+        assert_eq!(std::fs::read(directory.join("song.mp3")).unwrap(), b"keep me");
+        assert_eq!(std::fs::read(directory.join("song (2).mp3")).unwrap(), b"first");
+        assert_eq!(std::fs::read(directory.join("song (3).mp3")).unwrap(), b"second!");
+        assert_eq!(std::fs::read(directory.join("what_.txt")).unwrap(), b"third");
+        assert_eq!(*requests.lock().unwrap(), ["/sdcard/a/song.mp3", "/sdcard/b/song.mp3", "/sdcard/c/what?.txt"]);
+        let progress = progress.into_inner().unwrap();
+        assert!(progress.iter().all(|&(_, total, _, items)| total == 17 && items == Some(3)), "{progress:?}");
+        assert!(progress.iter().any(|&(copied, _, item, _)| item == Some(3) && copied >= 12), "{progress:?}");
+        assert!(progress.windows(2).all(|pair| pair[0].0 <= pair[1].0), "{progress:?}");
+        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 4, "staging files were left behind");
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn bulk_export_stops_at_the_first_failure_and_keeps_what_it_saved() {
+        let (address, requests) = bulk_daemon(vec![("/sdcard/one.txt".into(), b"one".to_vec())]);
+        let directory = temp_dir("bulk-stop");
+        let mut binding = binding();
+        binding.address = address;
+        let plans = [
+            bulk_plan("/sdcard/one.txt", "one.txt", 3),
+            bulk_plan("/sdcard/gone.txt", "gone.txt", 4),
+            bulk_plan("/sdcard/never.txt", "never.txt", 5),
+        ];
+        let progress = quiet_progress();
+        let error = run_bulk_export(
+            &directory, &plans, &binding, "bulk-export-2", &AtomicBool::new(false), &AtomicBool::new(false), &progress, &|| Ok(()),
+        )
+        .unwrap_err();
+        assert!(error.starts_with("Saved 1 of 3 files, then stopped: "), "{error}");
+        assert!(error.contains("no longer the scanned file"), "{error}");
+        assert_eq!(*requests.lock().unwrap(), ["/sdcard/one.txt", "/sdcard/gone.txt"]);
+        let left: Vec<_> = std::fs::read_dir(&directory).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        assert_eq!(left, ["one.txt"]);
+
+        // A failure on the first file reads like a single export's failure,
+        // and a failed recheck or a read-only session sends nothing.
+        let first = run_bulk_export(
+            &directory, &plans[1..], &binding, "bulk-export-3", &AtomicBool::new(false), &AtomicBool::new(false), &progress, &|| Ok(()),
+        )
+        .unwrap_err();
+        assert!(first.contains("no longer the scanned file") && !first.starts_with("Saved"), "{first}");
+        let stale = run_bulk_export(
+            &directory, &plans, &binding, "bulk-export-4", &AtomicBool::new(false), &AtomicBool::new(false), &progress,
+            &|| Err("The device session changed; reconnect and retry the export.".into()),
+        )
+        .unwrap_err();
+        assert!(stale.starts_with("The device session changed"), "{stale}");
+        binding.read_only = true;
+        let read_only = run_bulk_export(
+            &directory, &plans, &binding, "bulk-export-5", &AtomicBool::new(false), &AtomicBool::new(false), &progress, &|| Ok(()),
+        )
+        .unwrap_err();
+        assert!(read_only.contains("read-only root sessions"), "{read_only}");
+        assert_eq!(requests.lock().unwrap().len(), 3, "a refused run reached the phone");
+        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
 }

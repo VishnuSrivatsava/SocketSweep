@@ -2,8 +2,11 @@ import { useId, useLayoutEffect, useRef } from "react";
 import { formatBytes } from "./formatBytes";
 import type { ExportStage } from "./exportTransfer";
 
-export function ExportDialog({ name, size, stage, bytesCopied, totalBytes, cancelling, onCancel }: {
+export function ExportDialog({ name, size, count = 1, item, stage, bytesCopied, totalBytes, cancelling, onCancel }: {
   name: string;
+  /** How many files this save covers, and which one (from 1) is in flight. */
+  count?: number;
+  item?: number;
   size: number;
   stage: ExportStage;
   bytesCopied: number;
@@ -25,13 +28,15 @@ export function ExportDialog({ name, size, stage, bytesCopied, totalBytes, cance
 
   const total = totalBytes || size;
   const ratio = total > 0 ? Math.min(bytesCopied / total, 1) : 0;
-  const status = stage === "committing"
-    ? "Publishing the saved file…"
-    : `${formatBytes(bytesCopied)} of ${formatBytes(total)} copied`;
+  const bulk = count > 1;
+  const copied = `${formatBytes(bytesCopied)} of ${formatBytes(total)} copied`;
+  const status = bulk
+    ? item ? `File ${item.toLocaleString("en-US")} of ${count.toLocaleString("en-US")} · ${copied}` : "Choose a folder to save into…"
+    : stage === "committing" ? "Publishing the saved file…" : copied;
   return <dialog ref={dialogRef} aria-labelledby={titleId} aria-describedby={descriptionId}
     onCancel={event => { event.preventDefault(); onCancel(); }}
     className="m-auto bg-zinc-900 text-zinc-100 border border-zinc-800 rounded-2xl p-6 max-w-sm w-[calc(100%-2rem)] shadow-2xl backdrop:bg-black/60 backdrop:backdrop-blur-sm open:flex flex-col">
-    <h3 id={titleId} className="text-lg font-bold text-zinc-100 mb-1">Saving file…</h3>
+    <h3 id={titleId} className="text-lg font-bold text-zinc-100 mb-1">{bulk ? `Saving ${count.toLocaleString("en-US")} files…` : "Saving file…"}</h3>
     <p className="text-sm text-zinc-300 font-mono break-all mb-3">{name}</p>
     <p id={descriptionId} role="status" aria-live="polite" className="text-xs text-zinc-400 mb-2">
       {cancelling ? "Cancelling…" : status}
@@ -41,8 +46,9 @@ export function ExportDialog({ name, size, stage, bytesCopied, totalBytes, cance
         style={{ width: `${Math.round(ratio * 100)}%` }} />
     </div>
     <p className="text-[11px] text-zinc-500 mb-4">
-      The file is written beside the destination and published only when complete;
-      an existing file is never replaced.
+      {bulk
+        ? "Files are saved one at a time, each published only when complete. An existing file is never replaced: a clashing name gets a number, like “photo (2).jpg”. The first failure stops the rest."
+        : "The file is written beside the destination and published only when complete; an existing file is never replaced."}
     </p>
     <div className="flex justify-end">
       <button ref={cancelRef} type="button" onClick={onCancel} disabled={cancelling}

@@ -1026,6 +1026,100 @@ async fn export_file(
     }
 }
 
+/// The most files one bulk export accepts; matches `MAX_BULK_EXPORT` in the frontend.
+const MAX_BULK_EXPORT: usize = 1000;
+
+/// Saves the selected files into one folder the user picks. Like
+/// `export_file`, Rust owns the picker and every destination name, the
+/// frontend sends only node IDs, and the operation lock is not held.
+#[tauri::command(async)]
+#[allow(clippy::too_many_arguments)]
+async fn export_files(
+    app: tauri::AppHandle,
+    serial: String,
+    generation: String,
+    revision: u32,
+    node_ids: Vec<u32>,
+    export_id: String,
+    on_progress: Channel<ExportProgress>,
+) -> Result<String, String> {
+    use tauri_plugin_dialog::DialogExt;
+    export::validate_export_id(&export_id)?;
+    if node_ids.is_empty() || node_ids.len() > MAX_BULK_EXPORT {
+        return Err(format!("Select between 1 and {MAX_BULK_EXPORT} files to save."));
+    }
+    if node_ids.iter().collect::<std::collections::BTreeSet<_>>().len() != node_ids.len() {
+        return Err("The selection lists a file twice.".into());
+    }
+    let (plans, binding) = {
+        let stores = scan_stores()?;
+        let catalog = stores.get(&serial).ok_or(NO_SCAN_FOR_DEVICE)?;
+        let plans = node_ids
+            .iter()
+            .map(|&id| catalog.prepare_export(&generation, revision, id))
+            .collect::<Result<Vec<_>, _>>()?;
+        let connection = active_connection(&serial)?;
+        (
+            plans,
+            export::SessionBinding {
+                token: connection.token,
+                serial: connection.serial,
+                address: connection.address,
+                read_only: connection.read_only,
+            },
+        )
+    };
+    if binding.read_only {
+        return Err("Export is unavailable in read-only root sessions; scan in normal mode instead.".into());
+    }
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let progress_pending = Arc::new(AtomicBool::new(false));
+    {
+        let mut active = ACTIVE_EXPORTS.lock().map_err(|_| "Export state is unavailable")?;
+        if active.contains_key(&export_id) {
+            return Err("Invalid export identifier".into());
+        }
+        active.insert(export_id.clone(), export::ActiveExport {
+            cancelled: cancelled.clone(),
+            progress_pending: progress_pending.clone(),
+            socket: None,
+        });
+    }
+    let _registration = ExportRegistration(export_id.clone());
+    let dialog_app = app.clone();
+    let folder = tauri::async_runtime::spawn_blocking(move || {
+        dialog_app.dialog().file().set_title("Save selected files into").blocking_pick_folder()
+    })
+    .await
+    .map_err(|e| format!("Cannot open the folder dialog: {e}"))?;
+    let Some(folder) = folder else {
+        return Err("Export cancelled".into());
+    };
+    let folder = export::destination_path(folder)?;
+    if cancelled.load(Ordering::SeqCst) {
+        return Err("Export cancelled".into());
+    }
+    let recheck = || {
+        let current = session_connection(&binding.serial)?;
+        export::binding_matches(current.as_ref(), &binding)?;
+        with_catalog(&binding.serial, |catalog| catalog.require_scope(&generation, revision))
+    };
+    export::run_bulk_export(
+        &folder,
+        &plans,
+        &binding,
+        &export_id,
+        &cancelled,
+        &progress_pending,
+        &|progress| {
+            on_progress
+                .send(progress)
+                .map_err(|e| format!("Cannot deliver export progress: {e}"))
+        },
+        &recheck,
+    )
+}
+
 #[tauri::command(async)]
 fn cancel_export(export_id: String) -> Result<(), String> {
     let active = ACTIVE_EXPORTS
@@ -1083,6 +1177,7 @@ pub fn run() {
             delete_item,
             delete_items,
             export_file,
+            export_files,
             cancel_export,
             acknowledge_export_progress,
             get_scan_view,

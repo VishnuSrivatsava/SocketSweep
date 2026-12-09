@@ -1,6 +1,6 @@
 import { useState, useCallback, useEffect, useRef } from "react";
 import { invoke, Channel } from "@tauri-apps/api/core";
-import { deleteScanNode, deleteScanNodes, getScanNode, exportScanFile, cancelExport, MAX_BULK_DELETE } from "./scanIpc";
+import { deleteScanNode, deleteScanNodes, getScanNode, exportScanFile, exportScanFiles, cancelExport, MAX_BULK_DELETE, MAX_BULK_EXPORT } from "./scanIpc";
 import { confirmDaemonShutdown, stopDaemon } from "./daemonIpc";
 import { formatBytes } from "./formatBytes";
 import { sameScan } from "./scanView";
@@ -240,11 +240,16 @@ export function useDeviceWorkspace(
   // the transfer is read-only, unlike deletion.
   const [exportState, setExportState] = useState<{
     exportId: string; name: string; size: number; stage: ExportStage; bytesCopied: number; totalBytes: number;
+    count: number; item?: number;
   } | null>(null);
   const [exportCancelling, setExportCancelling] = useState(false);
   const exportActive = useRef<string | null>(null);
 
-  const handleExport = useCallback(async (nodeId: number, name: string, size: number) => {
+  /** Runs one save (a file or a selection) behind the progress dialog. */
+  const runExport = useCallback(async (
+    label: { name: string; size: number; count: number },
+    save: (scope: ScanScope, exportId: string, onProgress: Channel<unknown>) => Promise<{ toast: string; log: string; caveat: string | null }>,
+  ) => {
     const scope = snapshot.current;
     if (!scope || actionPending.current) return;
     // Export eligibility follows the shell-readable shared-storage policy, so
@@ -258,30 +263,31 @@ export function useDeviceWorkspace(
     const exportId = crypto.randomUUID();
     exportActive.current = exportId;
     setExportCancelling(false);
-    setExportState({ exportId, name, size, stage: "transferring", bytesCopied: 0, totalBytes: size });
-    log(`[EXPORT] Requesting ${name} (${formatBytes(size)})...`);
+    setExportState({ exportId, ...label, stage: "transferring", bytesCopied: 0, totalBytes: label.size });
+    log(`[EXPORT] Requesting ${label.name}${label.count > 1 ? "" : ` (${formatBytes(label.size)})`}...`);
     const onProgress = new Channel<unknown>();
     onProgress.onmessage = (progress) => {
       const parsed = parseExportProgress(progress, exportId);
       if (exportActive.current === exportId && parsed) {
         setExportState(prev => prev && prev.exportId === exportId
-          ? { ...prev, stage: parsed.stage, bytesCopied: parsed.bytesCopied, totalBytes: parsed.totalBytes }
+          ? { ...prev, stage: parsed.stage, bytesCopied: parsed.bytesCopied, totalBytes: parsed.totalBytes, item: parsed.item }
           : prev);
       }
       // Release backpressure for this channel even if the payload was ignored.
       void invoke("acknowledge_export_progress", { exportId }).catch(() => {});
     };
     try {
-      const result = await exportScanFile(scope, nodeId, exportId, onProgress);
+      const result = await save(scope, exportId, onProgress);
       if (exportActive.current !== exportId) return;
-      toast(`Saved ${result.name} (${formatBytes(result.size)})`, "success");
-      log(`[EXPORT] Saved ${result.path} — ${formatBytes(result.size)} · sha256 ${result.sha256.slice(0, 16)}…`);
+      toast(result.toast, "success");
+      log(result.log);
       if (result.caveat) toast(result.caveat, "info");
     } catch (err: unknown) {
       if (exportActive.current !== exportId) return;
       const message = errorText(err);
-      toast(message, classifyExportError(message) === "cancelled" ? "info" : "error");
-      log(message === "Export cancelled" ? "[EXPORT] Cancelled." : `[ERROR] Export failed: ${message}`);
+      const cancelled = classifyExportError(message) === "cancelled";
+      toast(message, cancelled ? "info" : "error");
+      log(message === "Export cancelled" ? "[EXPORT] Cancelled." : `[${cancelled ? "EXPORT" : "ERROR"}] Export ${cancelled ? "stopped" : "failed"}: ${message}`);
     } finally {
       if (exportActive.current === exportId) {
         exportActive.current = null;
@@ -292,6 +298,42 @@ export function useDeviceWorkspace(
       setBusy(false);
     }
   }, [toast, log]);
+
+  const handleExport = useCallback((nodeId: number, name: string, size: number) => runExport(
+    { name, size, count: 1 },
+    async (scope, exportId, onProgress) => {
+      const result = await exportScanFile(scope, nodeId, exportId, onProgress);
+      return {
+        toast: `Saved ${result.name} (${formatBytes(result.size)})`,
+        log: `[EXPORT] Saved ${result.path} — ${formatBytes(result.size)} · sha256 ${result.sha256.slice(0, 16)}…`,
+        caveat: result.caveat,
+      };
+    },
+  ), [runExport]);
+
+  /** Saves every selected file into one folder chosen in the native picker. */
+  const handleExportMany = useCallback((nodeIds: number[]) => {
+    if (nodeIds.length > MAX_BULK_EXPORT) {
+      toast(`Select at most ${MAX_BULK_EXPORT.toLocaleString("en-US")} files to save at once.`, "info");
+      return;
+    }
+    if (nodeIds.length === 0) return;
+    const count = nodeIds.length;
+    return runExport(
+      { name: `${count.toLocaleString("en-US")} files`, size: 0, count },
+      async (scope, exportId, onProgress) => {
+        const result = await exportScanFiles(scope, nodeIds, exportId, onProgress);
+        for (const file of result.files) {
+          log(`[EXPORT] Saved ${file.path} — ${formatBytes(file.size)} · sha256 ${file.sha256.slice(0, 16)}…`);
+        }
+        return {
+          toast: `Saved ${result.count.toLocaleString("en-US")} files (${formatBytes(result.size)})`,
+          log: `[EXPORT] Saved ${result.count} files to ${result.folder}`,
+          caveat: result.caveat,
+        };
+      },
+    );
+  }, [runExport, toast, log]);
 
   const handleCancelExport = useCallback(async () => {
     const exportId = exportActive.current;
@@ -310,6 +352,6 @@ export function useDeviceWorkspace(
   return {
     phase, statusText, scanData, busy, status, scanProgress, cancelScan, cancelling,
     confirmDelete, handleRescan, handleDisconnect, handleNuke, executeDelete, cancelDelete,
-    exportState, exportCancelling, handleExport, handleCancelExport,
+    exportState, exportCancelling, handleExport, handleExportMany, handleCancelExport,
   };
 }

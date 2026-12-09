@@ -72,6 +72,18 @@ first failure stops the run, and the scan is discarded as for any failed
 delete, because the phone may have changed. The error says how many items
 were deleted first.
 
+**Save selected** saves up to 1,000 selected files into one folder chosen in
+the native folder picker. The frontend sends node IDs only; `export_files`
+prepares every file as a single export would, then saves them one at a time
+through the same staged, verified, no-clobber flow (see
+[file-transfer.md](file-transfer.md)). Each file keeps its phone name, made
+portable: characters Windows forbids become `_`, and trailing dots and spaces
+are dropped. A name that already exists in the folder, or was already used in
+this save, gets a number, like `photo (2).jpg`; nothing is ever overwritten.
+Progress counts bytes across all the files. The first failure, or Cancel,
+stops the rest; files already saved stay, and the message says how many.
+Saving never changes the scan, so the selection stays.
+
 ## Bounds and measurements
 
 The response is bounded by the 1 MiB scan-query limit. The backend measures
