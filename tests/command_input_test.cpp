@@ -255,6 +255,29 @@ static void benchmark(int iterations, size_t length) {
                 iterations, request.size(), receive_calls.load(), poll_calls.load(), elapsed);
 }
 
+static void peer_uid() {
+    // Lines as an SM-S928B prints them: the listener, the helper's accepted
+    // end (shell), adbd's end, and an app's connection to the same port.
+    const std::string table =
+        "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+        "   0: 0100007F:A1B2 00000000:0000 0A 00000000:00000000 00:00000000 00000000  2000        0 7383391 1 0000000000000000 100 0 0 10 0\n"
+        "   1: 0100007F:A1B2 0100007F:C3D4 01 00000000:00000000 00:00000000 00000000  2000        0 7383392 1 0000000000000000 20 4 30 10 -1\n"
+        "   2: 0100007F:C3D4 0100007F:A1B2 01 00000000:00000000 00:00000000 00000000  2000        0 7383393 1 0000000000000000 20 4 30 10 -1\n"
+        "   3: 0100007F:E5F6 0100007F:A1B2 01 00000000:00000000 00:00000000 00000000 10326        0 7383394 1 0000000000000000 20 4 30 10 -1\n"
+        "   4: garbage line\n"
+        "   5: 0100007F:0001 0100007F:A1B2 01 00000000:00000000 00:00000000 00000000     0        0 7383395 1 0000000000000000 20 4 30 10 -1";
+    const uint32_t loopback = 0x0100007F;
+    require(tcp_socket_uid(table, loopback, 0xC3D4, loopback, 0xA1B2) == 2000, "adbd's socket not found");
+    require(tcp_socket_uid(table, loopback, 0xE5F6, loopback, 0xA1B2) == 10326, "app socket not found");
+    require(tcp_socket_uid(table, loopback, 0x0001, loopback, 0xA1B2) == 0, "unterminated last line skipped");
+    require(tcp_socket_uid(table, loopback, 0xA1B2, loopback, 0xC3D4) == 2000, "reverse direction mismatched");
+    require(tcp_socket_uid(table, loopback, 0x1234, loopback, 0xA1B2) == -1, "absent socket reported");
+    require(tcp_socket_uid(table, 0x0200007F, 0xC3D4, loopback, 0xA1B2) == -1, "address ignored");
+    require(tcp_socket_uid("", loopback, 1, loopback, 2) == -1, "empty table reported a socket");
+    require(trusted_peer_uid(2000) && trusted_peer_uid(0), "adbd UIDs refused");
+    require(!trusted_peer_uid(10326) && !trusted_peer_uid(1000) && !trusted_peer_uid(-1), "other UIDs trusted");
+}
+
 int main(int argc, char** argv) {
     require(argc >= 2, "missing case");
     const std::string name = argv[1];
@@ -266,6 +289,7 @@ int main(int argc, char** argv) {
     else if (name == "deadline") deadline();
     else if (name == "dispatch") dispatch();
     else if (name == "auth_reader") auth_reader();
+    else if (name == "peer_uid") peer_uid();
     else if (name == "stream_extra") stream_extra();
     else if (name == "benchmark" && argc == 4) benchmark(std::atoi(argv[2]), static_cast<size_t>(std::atoi(argv[3])));
     else require(false, "unknown case");

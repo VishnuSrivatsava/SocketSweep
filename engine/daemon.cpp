@@ -31,6 +31,7 @@
 #include "safe_delete.h"
 #include <iostream>
 #include <fstream>
+#include <iterator>
 #include <poll.h>
 #include <atomic>
 #include <mutex>
@@ -238,6 +239,62 @@ private:
 static void reject_authentication(int fd) {
     JsonStream out(fd);
     out.write("{\"status\":\"error\",\"message\":\"Authentication failed\"}\n");
+}
+
+// Only adbd forwards the desktop's connections. It runs as shell (2000), or
+// as root on rooted and userdebug builds. Any other app on the phone may reach
+// the loopback port, and could otherwise crowd the desktop out of the AUTH
+// queue, so its connections are closed before they take a slot.
+[[maybe_unused]] static bool trusted_peer_uid(long uid) { return uid == 0 || uid == 2000; }
+
+// The UID owning the TCP socket that runs from `peer` to `local`, found in
+// /proc/net/tcp text; -1 when no such socket is listed. Addresses are the raw
+// in-memory values the kernel prints, compared with `s_addr` as is; ports are
+// in host order.
+[[maybe_unused]] static long tcp_socket_uid(const std::string& table, uint32_t peer_addr, unsigned peer_port,
+                           uint32_t local_addr, unsigned local_port) {
+    size_t start = table.find('\n');  // skip the header line
+    while (start != std::string::npos && start + 1 < table.size()) {
+        const size_t end = table.find('\n', start + 1);
+        const std::string line = table.substr(start + 1, end == std::string::npos ? std::string::npos : end - start - 1);
+        start = end;
+        unsigned slot = 0, from_port = 0, to_port = 0, state = 0;
+        unsigned long from = 0, to = 0, tx = 0, rx = 0, timer = 0, when = 0, retransmits = 0;
+        long uid = -1;
+        if (std::sscanf(line.c_str(), " %u: %8lX:%4X %8lX:%4X %2X %8lX:%8lX %2lX:%8lX %8lX %ld",
+                        &slot, &from, &from_port, &to, &to_port, &state, &tx, &rx, &timer, &when,
+                        &retransmits, &uid) != 12) {
+            continue;
+        }
+        if (from == peer_addr && from_port == peer_port && to == local_addr && to_port == local_port) {
+            return uid;
+        }
+    }
+    return -1;
+}
+
+static bool trusted_peer(int client) {
+#ifdef __ANDROID__
+    struct sockaddr_in peer{}, local{};
+    socklen_t peer_len = sizeof(peer), local_len = sizeof(local);
+    if (::getpeername(client, reinterpret_cast<sockaddr*>(&peer), &peer_len) != 0 ||
+        ::getsockname(client, reinterpret_cast<sockaddr*>(&local), &local_len) != 0) {
+        return false;
+    }
+    std::ifstream file("/proc/net/tcp");
+    // Without a readable table nothing can be told apart; keep working as
+    // before rather than refuse every session on such a phone.
+    if (!file) return true;
+    const std::string table((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    const long uid = tcp_socket_uid(table, peer.sin_addr.s_addr, ntohs(peer.sin_port),
+                                    local.sin_addr.s_addr, ntohs(local.sin_port));
+    // A peer that already closed is no longer listed; its connection ends
+    // on the first read anyway.
+    return uid < 0 || trusted_peer_uid(uid);
+#else
+    (void)client;  // host builds serve tests only
+    return true;
+#endif
 }
 
 static bool valid_token(const std::string& token) {
@@ -831,7 +888,9 @@ int main(int argc, char* argv[]) {
             struct sockaddr_in peer{};
             socklen_t peer_len = sizeof(peer);
             int client = ::accept(srv, reinterpret_cast<sockaddr*>(&peer), &peer_len);
-            if (client >= 0) {
+            if (client >= 0 && !trusted_peer(client)) {
+                ::close(client);
+            } else if (client >= 0) {
                 if (pending.size() >= cfg::MAX_PENDING_AUTH) {
                     drop(pending.front(), false);
                     pending.erase(pending.begin());

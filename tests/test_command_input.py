@@ -38,6 +38,7 @@ class CommandReaderTests(unittest.TestCase):
     def test_poll_interruptions_consume_the_same_deadline_budget(self): self.run_case("deadline")
     def test_authentication_and_single_command_dispatch(self): self.run_case("dispatch")
     def test_auth_lines_are_read_without_blocking(self): self.run_case("auth_reader")
+    def test_only_adbd_peers_are_trusted(self): self.run_case("peer_uid")
     def test_coalesced_extra_stream_bytes_cannot_enable_deletion(self): self.run_case("stream_extra")
 
 

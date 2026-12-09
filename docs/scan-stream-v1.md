@@ -19,6 +19,12 @@ dropped first, and each has 5 seconds to send its line. A connection that never
 authenticates, or sends its line slowly, cannot delay one that authenticates.
 The secret is compared in constant time.
 
+On Android, the daemon first checks who opened the connection. It looks up the
+peer socket's owner in `/proc/net/tcp` and closes the connection at once unless
+it belongs to `adbd`: UID 2000 (shell), or 0 on rooted and userdebug builds. So
+another app on the phone cannot take the 16 waiting slots. If the table can't be
+read, every connection is accepted, as before.
+
 ## Framing and records
 
 Each frame is a four-byte unsigned big-endian byte length followed by UTF-8
