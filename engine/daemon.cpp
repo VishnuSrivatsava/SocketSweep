@@ -534,6 +534,7 @@ static FileNode scan(const std::string& path, const std::string& name,
 #include "parallel_scan.h"
 #include "stream_scan.h"
 #include "file_read.h"
+#include "file_hash.h"
 
 // ── Command dispatch ────────────────────────────────────────────────────────
 // Serves the one command of a connection whose AUTH line was accepted.
@@ -550,7 +551,7 @@ static void handle_client(int fd) {
     }
 
     if (cmd == "PING") {
-        out.write("{\"status\":\"ok\",\"message\":\"pong\",\"protocol_version\":4,\"scan_stream_version\":2,\"scan_directory_errors\":true,\"uid\":");
+        out.write("{\"status\":\"ok\",\"message\":\"pong\",\"protocol_version\":5,\"scan_stream_version\":2,\"scan_directory_errors\":true,\"uid\":");
         out.write(std::to_string(::geteuid()));
         out.write(",\"read_only\":");
         out.write(g_read_only ? "true" : "false");
@@ -610,6 +611,18 @@ static void handle_client(int fd) {
             return;
         }
         file_read::handle(fd, cmd.size() > 4 ? cmd.substr(5) : std::string());
+        return;
+    }
+    else if (cmd.rfind("HASH ", 0) == 0) {
+        // Duplicate detection (protocol v5): hashes on the phone; only
+        // digests cross the cable. Like READ, root read-only sessions are
+        // excluded: their scans reach beyond shell-readable shared storage.
+        if (g_read_only) {
+            out.write("{\"status\":\"error\",\"code\":\"hash_disabled\","
+                      "\"message\":\"Duplicate checks are unavailable in read-only sessions\"}\n");
+            return;
+        }
+        file_hash::handle(fd, cmd.substr(5));
         return;
     }
     else if (cmd == "SCAN_STREAM" || cmd.rfind("SCAN_STREAM ", 0) == 0) {

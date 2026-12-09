@@ -3,7 +3,7 @@
 use crate::scan_stream::{Kind, Node, Response, NONE, UNKNOWN_TIME};
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BinaryHeap};
+use std::collections::{BTreeMap, BinaryHeap, HashMap};
 use std::borrow::Cow;
 use std::io::Write;
 use std::sync::Arc;
@@ -17,6 +17,10 @@ pub const MAX_SEARCH_QUERY_BYTES: usize = 255;
 pub const MAX_SEARCH_RESULTS: usize = 100;
 const CHART_SIZE: usize = 64;
 const MAX_QUERY_BYTES: usize = 1024 * 1024;
+/// Most duplicate groups on one page of results.
+pub const MAX_DUPLICATE_GROUPS: usize = 25;
+/// Most copies listed for one group; the rest are counted, not listed.
+pub const MAX_DUPLICATE_COPIES_LISTED: usize = 200;
 type Key = (Reverse<u64>, Arc<str>, u32);
 
 fn order(nodes: &[Node], id: u32) -> (Reverse<u64>, &str, u32) {
@@ -174,6 +178,28 @@ pub struct Catalog {
     /// Host clock, in seconds since the epoch, when this scan was indexed.
     /// Age filters measure from here, so one snapshot pages consistently.
     scanned_at: i64,
+    /// The last duplicate check of this scan. Lives with the catalog, so a
+    /// rescan discards it; deletions are filtered out when it is read.
+    duplicates: Option<DuplicateSet>,
+}
+
+/// A file that may have a copy: it shares its nonzero size with another
+/// scanned file. `mtime` lets the phone refuse a file that changed since.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DuplicateCandidate {
+    pub id: u32,
+    pub size: u64,
+    pub mtime: i64,
+}
+
+/// Groups of node IDs whose contents matched, plus files the phone skipped.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DuplicateSet {
+    pub groups: Vec<Vec<u32>>,
+    /// Changed since the scan, so not compared.
+    pub changed: u32,
+    /// Could not be opened or read.
+    pub unavailable: u32,
 }
 
 /// The file view's order. Size is the stored order; the others are built per
@@ -338,6 +364,7 @@ impl Catalog {
             scanned_at: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |elapsed| i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)),
+            duplicates: None,
         }
     }
     pub fn for_device(mut self, serial: String) -> Self {
@@ -917,6 +944,156 @@ impl Catalog {
         json(&page)
     }
 
+    /// Every live, counted, nonzero file that shares its size with another,
+    /// grouped by size, largest first. Files with no known time are left out:
+    /// the phone could not prove they are unchanged.
+    pub fn duplicate_candidates(
+        &self,
+        generation: &str,
+        revision: u32,
+    ) -> Result<Vec<Vec<DuplicateCandidate>>, String> {
+        self.scope(generation, revision)?;
+        if self.response.read_only {
+            return Err("Duplicate checks are available in normal-mode scans only.".into());
+        }
+        if !shared_storage_root(&self.response.root) {
+            return Err("Only files scanned from shared storage can be checked for duplicates.".into());
+        }
+        let nodes = &self.response.nodes;
+        // Parents precede their children, so one pass knows every ancestor.
+        let mut alive = vec![false; nodes.len()];
+        let mut by_size: HashMap<u64, Vec<DuplicateCandidate>> = HashMap::new();
+        for (index, node) in nodes.iter().enumerate() {
+            alive[index] = !node.deleted && (node.parent == NONE || alive[node.parent as usize]);
+            if alive[index] && node.kind == Kind::File && node.counted && node.size > 0 && node.mtime != UNKNOWN_TIME {
+                by_size.entry(node.size).or_default().push(DuplicateCandidate {
+                    id: index as u32,
+                    size: node.size,
+                    mtime: node.mtime,
+                });
+            }
+        }
+        let mut groups: Vec<_> = by_size.into_values().filter(|group| group.len() > 1).collect();
+        groups.sort_unstable_by_key(|group| Reverse(group[0].size));
+        Ok(groups)
+    }
+
+    /// The full path of a live node in this scan, for a duplicate check that
+    /// started on `generation`. Deleting other entries meanwhile is fine.
+    pub fn live_path(&self, generation: &str, id: u32) -> Result<String, String> {
+        if generation != self.generation {
+            return Err("Scan changed; check for duplicates again.".into());
+        }
+        self.node(id)?;
+        Ok(self.path(id))
+    }
+
+    pub fn store_duplicates(&mut self, generation: &str, set: DuplicateSet) -> Result<(), String> {
+        if generation != self.generation {
+            return Err("Scan changed; check for duplicates again.".into());
+        }
+        self.duplicates = Some(set);
+        Ok(())
+    }
+
+    /// One page of the last duplicate check, largest reclaimable space first.
+    /// Deleted copies drop out; a group left with one copy disappears.
+    pub fn duplicates_json(&self, generation: &str, revision: u32, skip: u32) -> Result<String, String> {
+        self.scope(generation, revision)?;
+        #[derive(Serialize)]
+        struct Copy<'a> {
+            node: NodeSummary<'a>,
+            path: String,
+        }
+        #[derive(Serialize)]
+        struct Group<'a> {
+            size: u64,
+            copies: usize,
+            reclaimable: u64,
+            files: Vec<Copy<'a>>,
+        }
+        #[derive(Serialize)]
+        struct Page<'a> {
+            generation: &'a str,
+            revision: u32,
+            checked: bool,
+            skip: u32,
+            has_more: bool,
+            group_count: usize,
+            copy_count: usize,
+            reclaimable: u64,
+            changed: u32,
+            unavailable: u32,
+            groups: Vec<Group<'a>>,
+        }
+        let mut page = Page {
+            generation: &self.generation,
+            revision: self.revision,
+            checked: self.duplicates.is_some(),
+            skip,
+            has_more: false,
+            group_count: 0,
+            copy_count: 0,
+            reclaimable: 0,
+            changed: 0,
+            unavailable: 0,
+            groups: Vec::new(),
+        };
+        let Some(set) = &self.duplicates else {
+            return json(&page);
+        };
+        page.changed = set.changed;
+        page.unavailable = set.unavailable;
+        let mut live: Vec<(u64, Vec<u32>)> = set
+            .groups
+            .iter()
+            .filter_map(|ids| {
+                let mut ids: Vec<u32> = ids.iter().copied().filter(|&id| self.node(id).is_ok()).collect();
+                if ids.len() < 2 {
+                    return None;
+                }
+                let nodes = &self.response.nodes;
+                // Oldest first: the likeliest original, which the app
+                // suggests keeping. Then shorter paths, then stable IDs.
+                ids.sort_by_cached_key(|&id| (nodes[id as usize].mtime, self.path(id).len(), id));
+                Some((nodes[ids[0] as usize].size, ids))
+            })
+            .collect();
+        let wasted = |size: u64, copies: usize| size.saturating_mul(copies as u64 - 1);
+        live.sort_unstable_by_key(|(size, ids)| (Reverse(wasted(*size, ids.len())), Reverse(*size), ids[0]));
+        page.group_count = live.len();
+        page.copy_count = live.iter().map(|(_, ids)| ids.len()).sum();
+        page.reclaimable = live.iter().fold(0_u64, |total, (size, ids)| total.saturating_add(wasted(*size, ids.len())));
+        let mut remaining = MAX_QUERY_BYTES - json(&page)?.len() - 1;
+        for (size, ids) in live.iter().skip(skip as usize) {
+            if page.groups.len() == MAX_DUPLICATE_GROUPS {
+                page.has_more = true;
+                break;
+            }
+            let group = Group {
+                size: *size,
+                copies: ids.len(),
+                reclaimable: wasted(*size, ids.len()),
+                files: ids
+                    .iter()
+                    .take(MAX_DUPLICATE_COPIES_LISTED)
+                    .map(|&id| Copy { node: self.summary_node(id), path: self.path(id) })
+                    .collect(),
+            };
+            let bytes = json(&group)?.len() + usize::from(!page.groups.is_empty());
+            if bytes > remaining {
+                if page.groups.is_empty() {
+                    return Err("Duplicate group exceeds response limit".into());
+                }
+                page.has_more = true;
+                break;
+            }
+            remaining -= bytes;
+            page.groups.push(group);
+        }
+        json(&page)
+    }
+
     pub fn detail_json(&self, generation: &str, revision: u32, id: u32) -> Result<String, String> {
         self.scope(generation, revision)?;
         self.node(id)?;
@@ -1154,9 +1331,13 @@ mod tests {
         json!({"id":id,"parent":parent,"name":name,"kind":kind,"size":size,"counted":counted})
     }
     fn fixture(entries: &[Value], read_only: bool) -> Response {
+        rooted_fixture("/fixture", entries, read_only)
+    }
+    /// A scan of `root`, whose entry 0 must be named after its last component.
+    fn rooted_fixture(root: &str, entries: &[Value], read_only: bool) -> Response {
         let mut bytes = frame(
             "started",
-            json!({"stream_version":2,"root":"/fixture","read_only":read_only}),
+            json!({"stream_version":2,"root":root,"read_only":read_only}),
         );
         for batch in entries.chunks(128) {
             bytes.extend(frame("entries", json!({"entries":batch})));
@@ -2685,6 +2866,111 @@ mod tests {
         let root_view = value(store.view_json("generation-a", 2, 0, None));
         assert_eq!(root_view["node"]["modified"], 500);
         assert_eq!(modified_by_name(&root_view)["old"], 50);
+    }
+
+    fn sdcard(entries: &mut [Value]) {
+        entries[0]["name"] = "sdcard".into();
+    }
+
+    #[test]
+    fn duplicate_candidates_share_a_nonzero_size_and_a_known_time() {
+        let mut entries = vec![
+            timed(root(), 1),
+            timed(entry(1, Some(0), "DCIM", "directory", 0, true), 1),
+            timed(entry(2, Some(1), "a.jpg", "file", 500, true), 10),
+            timed(entry(3, Some(0), "a copy.jpg", "file", 500, true), 20),
+            timed(entry(4, Some(0), "unique.bin", "file", 501, true), 30),
+            timed(entry(5, Some(0), "empty-1", "file", 0, true), 40),
+            timed(entry(6, Some(0), "empty-2", "file", 0, true), 40),
+            entry(7, Some(0), "no-time.jpg", "file", 500, true),
+            timed(entry(8, Some(0), "big-1", "file", 9_000, true), 50),
+            timed(entry(9, Some(1), "big-2", "file", 9_000, true), 60),
+            timed(entry(10, Some(1), "big-3", "file", 9_000, true), 70),
+        ];
+        sdcard(&mut entries);
+        let store = Catalog::new(rooted_fixture("/sdcard", &entries, false), "generation-a".into());
+        let candidate = |id, size, mtime| DuplicateCandidate { id, size, mtime };
+        let mut groups = store.duplicate_candidates("generation-a", 0).unwrap();
+        for group in &mut groups {
+            group.sort_by_key(|file| file.id);
+        }
+        assert_eq!(groups, vec![
+            vec![candidate(8, 9_000, 50), candidate(9, 9_000, 60), candidate(10, 9_000, 70)],
+            vec![candidate(2, 500, 10), candidate(3, 500, 20)],
+        ]);
+        assert_eq!(store.live_path("generation-a", 2).unwrap(), "/sdcard/DCIM/a.jpg");
+        assert!(store.live_path("generation-b", 2).is_err());
+
+        // Files below a deleted folder are no longer candidates.
+        let plan = store.prepare_delete("generation-a", 0, 1).unwrap();
+        let mut store = Some(store);
+        finish_delete(&mut store, &plan, success()).unwrap();
+        let store = store.unwrap();
+        assert!(store.duplicate_candidates("generation-a", 0).is_err(), "an old revision is refused");
+        assert_eq!(store.duplicate_candidates("generation-a", 1).unwrap(), Vec::<Vec<DuplicateCandidate>>::new());
+        assert!(store.live_path("generation-a", 2).is_err());
+
+        // Only normal-mode scans of shared storage are checked.
+        let other = Catalog::new(fixture(&[root()], false), "generation-a".into());
+        assert!(other.duplicate_candidates("generation-a", 0).unwrap_err().contains("shared storage"));
+        let root_scan = Catalog::new(rooted_fixture("/sdcard", &entries[..1], true), "generation-a".into());
+        assert!(root_scan.duplicate_candidates("generation-a", 0).unwrap_err().contains("normal-mode"));
+    }
+
+    #[test]
+    fn duplicate_pages_rank_groups_by_space_and_drop_deleted_copies() {
+        let mut entries = vec![timed(root(), 1)];
+        // Group A: three 100-byte copies (200 reclaimable). Group B: two
+        // 1,000-byte copies (1,000 reclaimable). Then many small groups.
+        for (id, name, size, mtime) in [(1, "a3", 100, 30), (2, "a1", 100, 10), (3, "a2", 100, 20), (4, "b-new", 1_000, 90), (5, "b-old", 1_000, 5)] {
+            entries.push(timed(entry(id, Some(0), name, "file", size, true), mtime));
+        }
+        for group in 0..30 {
+            for copy in 0..2 {
+                let id = 6 + group * 2 + copy;
+                entries.push(timed(entry(id, Some(0), &format!("s{group:02}-{copy}"), "file", 10 + group as u64, true), 1));
+            }
+        }
+        sdcard(&mut entries);
+        let mut store = Catalog::new(rooted_fixture("/sdcard", &entries, false), "generation-a".into());
+        let before = value(store.duplicates_json("generation-a", 0, 0));
+        assert_eq!((before["checked"].clone(), before["groups"].as_array().unwrap().len()), (Value::Bool(false), 0));
+        let mut groups = vec![vec![1, 2, 3], vec![4, 5]];
+        groups.extend((0..30).map(|group| vec![6 + group * 2, 7 + group * 2]));
+        store.store_duplicates("generation-a", DuplicateSet { groups, changed: 2, unavailable: 1 }).unwrap();
+        assert!(store.store_duplicates("generation-b", DuplicateSet::default()).is_err());
+
+        let page = value(store.duplicates_json("generation-a", 0, 0));
+        assert_eq!(page["checked"], true);
+        assert_eq!((page["group_count"].clone(), page["copy_count"].clone()), (json!(32), json!(65)));
+        assert_eq!(page["reclaimable"], 1_000 + 200 + (10..40).sum::<u64>());
+        assert_eq!((page["changed"].clone(), page["unavailable"].clone()), (json!(2), json!(1)));
+        assert_eq!(page["has_more"], true);
+        let groups = page["groups"].as_array().unwrap();
+        assert_eq!(groups.len(), MAX_DUPLICATE_GROUPS);
+        let names = |group: &Value| group["files"].as_array().unwrap().iter()
+            .map(|file| file["node"]["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        // Largest reclaimable space first; within a group, oldest first.
+        assert_eq!(names(&groups[0]), ["b-old", "b-new"]);
+        assert_eq!((groups[0]["copies"].clone(), groups[0]["reclaimable"].clone()), (json!(2), json!(1_000)));
+        assert_eq!(names(&groups[1]), ["a1", "a2", "a3"]);
+        assert_eq!(groups[1]["files"][0]["path"], "/sdcard/a1");
+        assert_eq!(names(&groups[2]), ["s29-0", "s29-1"]);
+        let rest = value(store.duplicates_json("generation-a", 0, MAX_DUPLICATE_GROUPS as u32));
+        assert_eq!((rest["has_more"].clone(), rest["groups"].as_array().unwrap().len()), (json!(false), 32 - MAX_DUPLICATE_GROUPS));
+
+        // Deleting copies shrinks a group; one copy left is no duplicate.
+        for (revision, id) in [(0, 5), (1, 3)] {
+            let plan = store.prepare_delete("generation-a", revision, id).unwrap();
+            let mut slot = Some(store);
+            finish_delete(&mut slot, &plan, success()).unwrap();
+            store = slot.unwrap();
+        }
+        let page = value(store.duplicates_json("generation-a", 2, 0));
+        assert_eq!(page["group_count"], 31);
+        let groups = page["groups"].as_array().unwrap();
+        assert_eq!(names(&groups[0]), ["a1", "a3"]);
+        assert!(groups.iter().all(|group| !names(group).contains(&"b-new".to_string())));
     }
 
     fn names(view: &Value) -> Vec<String> {

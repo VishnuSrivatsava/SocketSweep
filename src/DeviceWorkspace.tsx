@@ -47,6 +47,9 @@ export function DeviceWorkspace({ spec, label, active, pushToast, addLog, onEnde
           onNuke={workspace.handleNuke}
           onExport={workspace.handleExport}
           onExportMany={workspace.handleExportMany}
+          duplicateCheck={workspace.duplicateCheck}
+          onFindDuplicates={workspace.handleFindDuplicates}
+          onCancelDuplicates={workspace.handleCancelDuplicates}
         />
       )}
       {phase === "ending" && (

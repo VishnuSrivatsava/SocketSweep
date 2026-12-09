@@ -7,9 +7,10 @@
 //
 // Wire protocol (matches Phase 1 daemon):
 // Each connection starts with "AUTH <session token>\n", then one command.
-//   → "PING\n"              ← {"status":"ok","protocol_version":4,"uid":…,"read_only":…}
+//   → "PING\n"              ← {"status":"ok","protocol_version":5,"uid":…,"read_only":…}
 //   → "READ path\n"         ← JSON header line + exactly <size> raw bytes (export v1)
-//   → "SCAN_STREAM path\n" ← length-prefixed JSON frames (scan stream v1)
+//   → "HASH mode files…\n"  ← JSON lines: header, per-file digests, done (duplicates)
+//   → "SCAN_STREAM path\n" ← length-prefixed JSON frames (scan stream v2)
 //   → "SCAN [path]\n"       ← legacy whole-tree JSON (diagnostics/tests)
 //   → "SHUTDOWN\n"          ← {"status":"ok","message":"shutting down"}
 // ============================================================================
@@ -20,6 +21,7 @@ use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 use tauri::ipc::Channel;
 #[cfg(test)]
 mod scan_benchmark;
+mod duplicates;
 mod export;
 mod scan_stream;
 mod scan_store;
@@ -343,7 +345,7 @@ struct DaemonStatus {
 
 fn require_handshake(response: &str, root_mode: bool) -> Result<DaemonStatus, String> {
     let parsed = require_ok(response)?;
-    if parsed.protocol_version != Some(4) || parsed.scan_stream_version != Some(2) || parsed.uid.is_none() || parsed.read_only.is_none() {
+    if parsed.protocol_version != Some(5) || parsed.scan_stream_version != Some(2) || parsed.uid.is_none() || parsed.read_only.is_none() {
         return Err("Bundled daemon is outdated. Rebuild it before connecting.".into());
     }
     if (root_mode && parsed.uid != Some(0)) || (parsed.uid == Some(0) && parsed.read_only != Some(true)) {
@@ -1123,6 +1125,75 @@ async fn export_files(
     )
 }
 
+/// Checks the current scan for identical files (#271). Like an export it is
+/// read-only and holds no operation lock; Cancel and progress acknowledgement
+/// reuse the export registry under the same kind of job ID. The result is
+/// kept with the scan, so a rescan discards it.
+#[tauri::command(async)]
+fn find_duplicates(
+    serial: String,
+    generation: String,
+    revision: u32,
+    job_id: String,
+    on_progress: Channel<duplicates::DuplicateProgress>,
+) -> Result<String, String> {
+    export::validate_export_id(&job_id)?;
+    let (candidates, binding) = {
+        let stores = scan_stores()?;
+        let catalog = stores.get(&serial).ok_or(NO_SCAN_FOR_DEVICE)?;
+        let candidates = catalog.duplicate_candidates(&generation, revision)?;
+        let connection = active_connection(&serial)?;
+        (
+            candidates,
+            export::SessionBinding {
+                token: connection.token,
+                serial: connection.serial,
+                address: connection.address,
+                read_only: connection.read_only,
+            },
+        )
+    };
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let progress_pending = Arc::new(AtomicBool::new(false));
+    {
+        let mut active = ACTIVE_EXPORTS.lock().map_err(|_| "Duplicate check state is unavailable")?;
+        if active.contains_key(&job_id) {
+            return Err("Invalid duplicate check identifier".into());
+        }
+        active.insert(job_id.clone(), export::ActiveExport {
+            cancelled: cancelled.clone(),
+            progress_pending: progress_pending.clone(),
+            socket: None,
+        });
+    }
+    let _registration = ExportRegistration(job_id.clone());
+    let set = duplicates::find(
+        candidates,
+        &binding,
+        &job_id,
+        &cancelled,
+        &progress_pending,
+        &|progress| {
+            on_progress
+                .send(progress)
+                .map_err(|e| format!("Cannot deliver duplicate check progress: {e}"))
+        },
+        &|id| with_catalog(&serial, |catalog| catalog.live_path(&generation, id)),
+    );
+    let set = if cancelled.load(Ordering::SeqCst) { Err(duplicates::CANCELLED.to_string()) } else { set }?;
+    export::binding_matches(session_connection(&serial)?.as_ref(), &binding)?;
+    let mut stores = scan_stores()?;
+    let catalog = stores.get_mut(&serial).ok_or(NO_SCAN_FOR_DEVICE)?;
+    catalog.store_duplicates(&generation, set)?;
+    catalog.duplicates_json(&generation, revision, 0)
+}
+
+/// One page of the scan's last duplicate check; `checked` is false before one.
+#[tauri::command(async)]
+fn get_duplicates(serial: String, generation: String, revision: u32, skip: u32) -> Result<String, String> {
+    with_catalog(&serial, |catalog| catalog.duplicates_json(&generation, revision, skip))
+}
+
 #[tauri::command(async)]
 fn cancel_export(export_id: String) -> Result<(), String> {
     let active = ACTIVE_EXPORTS
@@ -1181,6 +1252,8 @@ pub fn run() {
             delete_items,
             export_file,
             export_files,
+            find_duplicates,
+            get_duplicates,
             cancel_export,
             acknowledge_export_progress,
             get_scan_view,
@@ -1301,17 +1374,18 @@ mod tests {
     #[test]
     fn root_handshake_rejects_wrong_uid_writable_daemon_and_old_protocol() {
         let response = |version, uid, read_only| format!("{{\"status\":\"ok\",\"protocol_version\":{version},\"scan_stream_version\":2,\"uid\":{uid},\"read_only\":{read_only}}}");
-        assert!(require_handshake(&response(4, 0, true), true).is_ok());
-        assert!(require_handshake(&response(4, 2000, false), false).is_ok());
-        assert!(require_handshake(&response(4, 0, true), false).is_ok());
-        assert!(require_handshake(&response(4, 2000, true), true).is_err());
-        assert!(require_handshake(&response(4, 0, false), true).is_err());
-        assert!(require_handshake(&response(4, 0, false), false).is_err());
-        // The export READ command requires protocol 4; older daemons are stale.
+        assert!(require_handshake(&response(5, 0, true), true).is_ok());
+        assert!(require_handshake(&response(5, 2000, false), false).is_ok());
+        assert!(require_handshake(&response(5, 0, true), false).is_ok());
+        assert!(require_handshake(&response(5, 2000, true), true).is_err());
+        assert!(require_handshake(&response(5, 0, false), true).is_err());
+        assert!(require_handshake(&response(5, 0, false), false).is_err());
+        // The duplicate HASH command requires protocol 5; older daemons are stale.
+        assert!(require_handshake(&response(4, 0, true), true).is_err());
         assert!(require_handshake(&response(3, 0, true), true).is_err());
         assert!(require_handshake(&response(2, 0, true), true).is_err());
-        assert!(require_handshake("{\"status\":\"ok\",\"protocol_version\":4}", true).is_err());
-        assert!(require_handshake("{\"status\":\"ok\",\"protocol_version\":4,\"uid\":2000,\"read_only\":false}", false).is_err());
+        assert!(require_handshake("{\"status\":\"ok\",\"protocol_version\":5}", true).is_err());
+        assert!(require_handshake("{\"status\":\"ok\",\"protocol_version\":5,\"uid\":2000,\"read_only\":false}", false).is_err());
     }
 
     #[test]

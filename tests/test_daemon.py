@@ -133,6 +133,23 @@ class DaemonHarness(unittest.TestCase):
                     body += chunk
             return header, bytes(body)
 
+    def hash_request(self, mode, files, timeout=10):
+        """Sends HASH for (path, size, mtime) triples; returns all reply lines."""
+        records = " ".join(f"{size} {mtime} {bytes(str(path), 'utf-8').hex()}" for path, size, mtime in files)
+        with socket.create_connection(("127.0.0.1", self.port), timeout=timeout) as client:
+            client.sendall(f"AUTH {self.token}\nHASH {mode} {records}\n".encode())
+            data = b""
+            while True:
+                chunk = client.recv(65536)
+                if not chunk:
+                    break
+                data += chunk
+        return [json.loads(line) for line in data.splitlines()]
+
+    def scanned(self, path):
+        info = os.stat(path)
+        return path, info.st_size, int(info.st_mtime)
+
     def scan(self):
         result = self.request(f"SCAN {self.root}")
         self.assertEqual(result["status"], "ok")
@@ -143,7 +160,7 @@ class DaemonHarness(unittest.TestCase):
 class DaemonTests(DaemonHarness):
     def test_authenticated_ping_and_scan(self):
         (self.root / "photo").write_bytes(b"1234567")
-        self.assertEqual(self.request("PING")["protocol_version"], 4)
+        self.assertEqual(self.request("PING")["protocol_version"], 5)
         result = self.scan()
         self.assertEqual(result["total_files"], 1)
         self.assertEqual(result["total_size"], 7)
@@ -226,6 +243,115 @@ class DaemonTests(DaemonHarness):
         self.assertIn(b"Authentication failed", reply)
         self.assertGreater(waited, 4)
         self.assertLess(waited, 8)
+
+    def test_hash_reports_sha256_for_full_and_edge_reads(self):
+        import hashlib
+        sizes = [1, 63, 64, 65, 128 * 1024, 128 * 1024 + 1, 1024 * 1024 + 5, 3 * 1024 * 1024 + 7]
+        files = []
+        for size in sizes:
+            path = self.root / f"f{size}.bin"
+            path.write_bytes(bytes((i * 7 + size) % 251 for i in range(size)))
+            files.append(path)
+        self.scan()
+        reply = self.hash_request("full", [self.scanned(path) for path in files])
+        self.assertEqual(reply[0]["status"], "ok")
+        self.assertEqual(reply[0]["count"], len(files))
+        self.assertEqual(reply[-1], {"status": "done"})
+        results = [line for line in reply[1:-1] if "progress" not in line]
+        for path, result in zip(files, results):
+            content = path.read_bytes()
+            self.assertEqual(result["hash"], hashlib.sha256(content).hexdigest(), path.name)
+            self.assertTrue(result["complete"])
+            self.assertEqual(result["ino"], os.stat(path).st_ino)
+        edges = [line for line in self.hash_request("edges", [self.scanned(path) for path in files])[1:-1]]
+        for path, result in zip(files, edges):
+            content = path.read_bytes()
+            if len(content) <= 128 * 1024:
+                self.assertTrue(result["complete"])
+                self.assertEqual(result["hash"], hashlib.sha256(content).hexdigest())
+            else:
+                self.assertFalse(result["complete"])
+                expected = hashlib.sha256(content[:65536] + content[-65536:]).hexdigest()
+                self.assertEqual(result["hash"], expected)
+
+    def test_hash_tells_matching_sizes_apart_and_finds_identical_copies(self):
+        same = bytes(range(256)) * 1000
+        other = bytearray(same)
+        other[len(other) // 2] ^= 1  # differs only in the middle, past both edges
+        paths = {"a": same, "b": same, "c": bytes(other)}
+        for name, content in paths.items():
+            (self.root / name).write_bytes(content)
+        os.link(self.root / "a", self.root / "a-link")
+        self.scan()
+        files = [self.scanned(self.root / name) for name in ["a", "b", "c", "a-link"]]
+        edges = self.hash_request("edges", files)[1:-1]
+        self.assertEqual(len({line["hash"] for line in edges}), 1, "edges cannot see a middle change")
+        full = self.hash_request("full", files)[1:-1]
+        self.assertEqual(full[0]["hash"], full[1]["hash"])
+        self.assertNotEqual(full[0]["hash"], full[2]["hash"])
+        self.assertEqual((full[0]["dev"], full[0]["ino"]), (full[3]["dev"], full[3]["ino"]))
+        self.assertNotEqual(full[0]["ino"], full[1]["ino"])
+
+    def test_hash_never_hashes_a_file_that_changed_since_the_scan(self):
+        target = self.root / "photo.jpg"
+        target.write_bytes(b"x" * 5000)
+        os.utime(target, (1_600_000_000, 1_600_000_000))
+        self.scan()
+        scanned = self.scanned(target)
+        self.assertIn("hash", self.hash_request("full", [scanned])[1])
+        # Same size, new modification time: an edit in place.
+        target.write_bytes(b"y" * 5000)
+        self.assertEqual(self.hash_request("full", [scanned])[1], {"error": "changed"})
+        self.assertEqual(self.hash_request("edges", [scanned])[1], {"error": "changed"})
+        os.utime(target, (1_600_000_000, 1_600_000_000))
+        self.assertIn("hash", self.hash_request("full", [scanned])[1])
+        # A different size is a change too, as is a swapped-in symlink.
+        self.assertEqual(self.hash_request("full", [(target, 4999, scanned[2])])[1], {"error": "changed"})
+        target.unlink()
+        target.symlink_to(self.root / "elsewhere")
+        self.assertEqual(self.hash_request("full", [scanned])[1], {"error": "changed"})
+        target.unlink()
+        self.assertEqual(self.hash_request("full", [scanned])[1], {"error": "unavailable"})
+
+    def test_hash_confines_paths_and_rejects_malformed_requests(self):
+        inside = self.root / "keep"
+        inside.write_bytes(b"inside")
+        self.scan()
+        outside = self.hash_request("full", [(Path("/etc/hosts"), 10, 0), self.scanned(inside)])
+        self.assertEqual(outside[1], {"error": "unavailable"})
+        self.assertIn("hash", outside[2])
+        self.assertEqual(self.hash_request("full", [(self.root, 0, 0)])[1], {"error": "changed"})
+        good = f"{len(b'inside')} {int(inside.stat().st_mtime)} {str(inside).encode().hex()}"
+        for arguments in ["", "full", "sideways " + good, "full 6 0", "full x 0 61", "full 6 0 6",
+                          "full 6 0 6G", "full 6 0 00", "full  " + good, "full " + good + " ",
+                          "full " + " ".join(["1 0 2f61"] * 257)]:
+            with self.subTest(arguments=arguments[:40]):
+                reply = self.raw_request(f"AUTH {self.token}\nHASH {arguments}\n".encode())
+                self.assertEqual(reply["status"], "error")
+                self.assertEqual(reply.get("code"), "invalid_request")
+
+    def test_hash_requires_a_scan(self):
+        target = self.root / "keep"
+        target.write_bytes(b"inside")
+        reply = self.hash_request("full", [self.scanned(target)])
+        self.assertEqual(reply[0]["code"], "no_scan_root")
+
+    def test_closing_the_connection_stops_hashing(self):
+        target = self.root / "large.bin"
+        with target.open("wb") as stream:
+            stream.truncate(256 * 1024 * 1024)
+        self.scan()
+        path, size, mtime = self.scanned(target)
+        with socket.create_connection(("127.0.0.1", self.port), timeout=10) as client:
+            client.sendall(f"AUTH {self.token}\nHASH full {size} {mtime} {str(path).encode().hex()}\n".encode())
+            header = b""
+            while b"\n" not in header:
+                header += client.recv(4096)
+        # The daemon serves one command at a time; it answers promptly only if
+        # the abandoned hash stopped instead of reading all 256 MiB.
+        started = time.monotonic()
+        self.assertEqual(self.request("PING")["status"], "ok")
+        self.assertLess(time.monotonic() - started, 5)
 
     def test_delete_preserves_filename_spaces(self):
         sibling = self.root / "report"
@@ -329,7 +455,7 @@ class ReadOnlyDaemonTests(DaemonHarness):
 
     def test_read_only_handshake_and_delete_block_before_and_after_scan(self):
         status = self.request("PING")
-        self.assertEqual(status["protocol_version"], 4)
+        self.assertEqual(status["protocol_version"], 5)
         self.assertEqual(status["uid"], os.geteuid())
         self.assertTrue(status["read_only"])
         target = self.root / "keep"
@@ -353,6 +479,14 @@ class ReadOnlyDaemonTests(DaemonHarness):
         self.assertEqual(header["code"], "export_disabled")
         self.assertEqual(body, b"")
         self.assertTrue(target.exists())
+
+    def test_hash_refuses_read_only_sessions(self):
+        target = self.root / "keep"
+        target.write_bytes(b"inside")
+        self.scan()
+        reply = self.hash_request("full", [self.scanned(target)])
+        self.assertEqual(reply[0]["status"], "error")
+        self.assertEqual(reply[0]["code"], "hash_disabled")
 
     def test_hard_links_are_counted_once_and_rescan_resets_seen_entries(self):
         (self.root / "original").write_bytes(b"1234567")

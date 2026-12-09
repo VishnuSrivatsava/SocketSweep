@@ -12,6 +12,7 @@ import type { FileType } from "./fileTypeSummary";
 import { parseAppUsage } from "./appUsageSummary";
 import type { AppUsageSort } from "./appUsageSummary";
 import { parseScanComparison } from "./scanComparison";
+import { parseDuplicatePage } from "./duplicateResults";
 
 export async function getLargestFiles(scope: Parameters<typeof parseLargestFiles>[1], limit: number) {
   const raw = await invoke<string>("get_largest_files", { serial: scope.serial, generation: scope.generation, revision: scope.revision, limit });
@@ -106,4 +107,20 @@ export async function exportScanFiles(
 
 export async function cancelExport(exportId: string) {
   await invoke("cancel_export", { exportId });
+}
+
+/** One page of the scan's last duplicate check; `checked` is false before one. */
+export async function getDuplicates(scope: Parameters<typeof parseDuplicatePage>[1], skip: number) {
+  const raw = await invoke<string>("get_duplicates", { serial: scope.serial, generation: scope.generation, revision: scope.revision, skip });
+  return parseDuplicatePage(raw, scope, skip);
+}
+
+/** Runs a duplicate check on the phone and returns the first page of groups. */
+export async function findDuplicates(
+  scope: Parameters<typeof parseDuplicatePage>[1], jobId: string, onProgress: Channel<unknown>,
+) {
+  const raw = await invoke<string>("find_duplicates", {
+    serial: scope.serial, generation: scope.generation, revision: scope.revision, jobId, onProgress,
+  });
+  return parseDuplicatePage(raw, scope, 0);
 }
