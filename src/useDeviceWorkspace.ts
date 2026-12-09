@@ -1,6 +1,8 @@
 import { useState, useCallback, useEffect, useRef } from "react";
 import { invoke, Channel } from "@tauri-apps/api/core";
-import { deleteScanNode, deleteScanNodes, getScanNode, exportScanFile, exportScanFiles, cancelExport, MAX_BULK_DELETE, MAX_BULK_EXPORT } from "./scanIpc";
+import { deleteScanNode, deleteScanNodes, getScanNode, exportScanFile, exportScanFiles, cancelExport, findDuplicates, MAX_BULK_DELETE, MAX_BULK_EXPORT } from "./scanIpc";
+import { parseDuplicateProgress } from "./duplicateResults";
+import type { DuplicatePage, DuplicateProgress } from "./duplicateResults";
 import { confirmDaemonShutdown, stopDaemon } from "./daemonIpc";
 import { formatBytes } from "./formatBytes";
 import { sameScan } from "./scanView";
@@ -347,11 +349,78 @@ export function useDeviceWorkspace(
     }
   }, [toast]);
 
-  const status: WorkspaceStatus = { phase, busy, locked: confirmDelete !== null || exportState !== null };
+  // ── Duplicate check ─────────────────────────────────────────────────────
+  // Read-only on the phone, but it holds the workspace busy, so no delete or
+  // rescan changes the scan while its files are being compared.
+  const [duplicateCheck, setDuplicateCheck] = useState<(DuplicateProgress & { cancelling: boolean }) | null>(null);
+  const duplicateActive = useRef<string | null>(null);
+
+  /** Runs a check; resolves to its first page, or null if it did not finish. */
+  const handleFindDuplicates = useCallback(async (): Promise<DuplicatePage | null> => {
+    const scope = snapshot.current;
+    if (!scope || actionPending.current) return null;
+    if (scope.read_only) {
+      toast("Duplicate checks are available in normal-mode scans only.", "info");
+      return null;
+    }
+    actionPending.current = true;
+    setBusy(true);
+    const jobId = crypto.randomUUID();
+    duplicateActive.current = jobId;
+    setDuplicateCheck({ jobId, stage: "sampling", filesDone: 0, filesTotal: 0, bytesDone: 0, bytesTotal: 0, cancelling: false });
+    log("[DUPLICATES] Comparing files with matching sizes on the phone...");
+    const onProgress = new Channel<unknown>();
+    onProgress.onmessage = progress => {
+      const parsed = parseDuplicateProgress(progress, jobId);
+      if (duplicateActive.current === jobId && parsed) {
+        setDuplicateCheck(previous => previous?.jobId === jobId ? { ...parsed, cancelling: previous.cancelling } : previous);
+      }
+      // Same backpressure registry as exports: release it even if ignored.
+      void invoke("acknowledge_export_progress", { exportId: jobId }).catch(() => {});
+    };
+    try {
+      const page = await findDuplicates(scope, jobId, onProgress);
+      if (duplicateActive.current !== jobId) return null;
+      const found = page.group_count === 0
+        ? "No duplicate files found"
+        : `Found ${page.group_count.toLocaleString("en-US")} sets of duplicates · ${formatBytes(page.reclaimable)} can be freed`;
+      toast(found, page.group_count === 0 ? "info" : "success");
+      log(`[DUPLICATES] ${found}${page.changed ? ` (${page.changed} changed since the scan, skipped)` : ""}`);
+      return page;
+    } catch (err: unknown) {
+      if (duplicateActive.current !== jobId) return null;
+      const message = errorText(err);
+      const cancelled = message === "Duplicate check cancelled";
+      toast(message, cancelled ? "info" : "error");
+      log(cancelled ? "[DUPLICATES] Cancelled." : `[ERROR] Duplicate check failed: ${message}`);
+      return null;
+    } finally {
+      if (duplicateActive.current === jobId) {
+        duplicateActive.current = null;
+        setDuplicateCheck(null);
+      }
+      actionPending.current = false;
+      setBusy(false);
+    }
+  }, [toast, log]);
+
+  const handleCancelDuplicates = useCallback(async () => {
+    const jobId = duplicateActive.current;
+    if (!jobId) return;
+    setDuplicateCheck(previous => previous?.jobId === jobId ? { ...previous, cancelling: true } : previous);
+    try {
+      await cancelExport(jobId);
+    } catch (err) {
+      toast(String(err), "error");
+    }
+  }, [toast]);
+
+  const status: WorkspaceStatus = { phase, busy, locked: confirmDelete !== null || exportState !== null || duplicateCheck !== null };
 
   return {
     phase, statusText, scanData, busy, status, scanProgress, cancelScan, cancelling,
     confirmDelete, handleRescan, handleDisconnect, handleNuke, executeDelete, cancelDelete,
     exportState, exportCancelling, handleExport, handleExportMany, handleCancelExport,
+    duplicateCheck, handleFindDuplicates, handleCancelDuplicates,
   };
 }

@@ -16,6 +16,9 @@
   let delayedDetail = true;
   let holdDetail = false;
   let releaseExport = null;
+  let duplicateSet = null;
+  let releaseDuplicates = null;
+  let cancelledDuplicates = false;
   let releaseDetail;
   let badDetail = null;
   let delayedLargest = true;
@@ -192,6 +195,10 @@
         if (stopOutcome === "error-status") return JSON.stringify({ status: "error", message: "Authentication failed" });
         return JSON.stringify({ status: "ok", message: "shutting down" });
       }
+      if (command === "cancel_export") {
+        if (releaseDuplicates) { cancelledDuplicates = true; releaseDuplicates(); }
+        return null;
+      }
       check(!unavailable, "Snapshot unavailable");
       check(args.generation === scope().generation && args.revision === revision, "Stale mock snapshot");
       if (command === "get_app_usage") {
@@ -346,6 +353,31 @@
           files: files.map(file => ({ name: file.name, path: `/Users/fixture/Saved/${file.name}`, size: file.size, sha256: "a".repeat(64) })) });
       }
       if (command === "acknowledge_export_progress") return null;
+      if (command === "find_duplicates" || command === "get_duplicates") {
+        check(args.serial === activeDevice && args.revision === revision && !readOnly, `Unsafe ${command} request`);
+        check(!("path" in args) && !("paths" in args), "Frontend passed paths to the duplicate check");
+        if (command === "find_duplicates") {
+          check(typeof args.jobId === "string" && args.jobId.length > 0, "Duplicate check has no job ID");
+          let index = 0;
+          const send = message => registeredCallbacks.get(args.onProgress.id)({ index: index++, message });
+          send({ job_id: "someone-else", stage: "comparing", files_done: 9, files_total: 9, bytes_done: 9, bytes_total: 9 });
+          send({ job_id: args.jobId, stage: "comparing", files_done: 1, files_total: 4, bytes_done: 25, bytes_total: 100 });
+          await new Promise(resolve => { releaseDuplicates = resolve; });
+          releaseDuplicates = null;
+          if (cancelledDuplicates) { cancelledDuplicates = false; throw "Duplicate check cancelled"; }
+          // Ids 10–12 and 20–21 are 1-byte files; the oldest of each set is listed first.
+          duplicateSet = [[12, 10, 11], [20, 21]];
+        }
+        check(command === "find_duplicates" || args.skip === 0, "Unexpected duplicate page");
+        const groups = (duplicateSet ?? [])
+          .map(ids => ids.filter(id => rootChildren.some(item => item.id === id)))
+          .filter(ids => ids.length > 1)
+          .map(ids => ({ size: 1, copies: ids.length, reclaimable: ids.length - 1,
+            files: ids.map((id, index) => { const entry = detail(id); return { node: { ...entry.node, modified: 1_600_000_000 + index * 86_400 }, path: entry.path }; }) }));
+        return JSON.stringify({ ...scope(), checked: duplicateSet !== null, skip: 0, has_more: false,
+          group_count: groups.length, copy_count: groups.reduce((sum, group) => sum + group.copies, 0),
+          reclaimable: groups.reduce((sum, group) => sum + group.reclaimable, 0), changed: duplicateSet ? 1 : 0, unavailable: 0, groups });
+      }
       throw Error(`Unexpected IPC ${command}`);
     },
   };
@@ -361,7 +393,7 @@
   const report = (passed, error) => {
     const output = document.createElement("pre");
     output.id = "scan-test-report";
-    output.textContent = JSON.stringify({ fixture: "scan-ui", passed, error, ipc_calls: calls.length, wide_paging: widePaging, expanded_tree: expandedTree, checks: passed ? ["offline fonts under CSP", "bounded collapsed discovery diagnostics", "discovery retry recovery", "setup alignment", "result fonts", "file label semantics", "usable file workspace", "keyboard storage map visibility", "file view sort, age filter and dates", "collapsible diagnostics", "complete paging", "directory paging focus and retries", "expanded-tree row growth and keyboard focus", "first-scan comparison", "unchanged comparison after rescan", "deletion delta comparison", "cross-device comparison isolation", "bounded package-folder paging and coverage", "analysis paging keyboard focus", "package query retries and stale replies", "bounded file-type totals", "file-type retry and malformed response", "file-type generation and deletion revision", "file-type coverage and empty scan", "file-type drilldown paging, keyboard and revision", "bounded largest files", "late largest response", "largest query retry", "malformed largest response recovery", "largest ID-only deletion", "largest read-only guards", "largest folder navigation without rescanning", "bounded search results", "scoped search selection", "search page selection", "late search response", "search retry and malformed response", "search ID-only deletion", "bulk search save", "bulk search deletion review", "read-only search deletion disabled", "late zoom", "Other tile", "stale confirmation", "exact confirmation whitespace", "reachable long-path confirmation", "native modal keyboard focus and cancellation", "ID-only deletion", "revision refresh", "partial failure", "read-only", "acknowledged shutdown", "unconfirmed shutdown", "reconnect", "stop action ordering", "duplicate rescan guard", "rescan failure recovery", "rescan cancellation recovery", "toast dismissal integration", "bounded diagnostic integration"] : undefined });
+    output.textContent = JSON.stringify({ fixture: "scan-ui", passed, error, ipc_calls: calls.length, wide_paging: widePaging, expanded_tree: expandedTree, checks: passed ? ["offline fonts under CSP", "bounded collapsed discovery diagnostics", "discovery retry recovery", "setup alignment", "result fonts", "file label semantics", "usable file workspace", "keyboard storage map visibility", "file view sort, age filter and dates", "collapsible diagnostics", "complete paging", "directory paging focus and retries", "expanded-tree row growth and keyboard focus", "first-scan comparison", "unchanged comparison after rescan", "deletion delta comparison", "cross-device comparison isolation", "bounded package-folder paging and coverage", "analysis paging keyboard focus", "package query retries and stale replies", "bounded file-type totals", "file-type retry and malformed response", "file-type generation and deletion revision", "file-type coverage and empty scan", "file-type drilldown paging, keyboard and revision", "bounded largest files", "late largest response", "largest query retry", "malformed largest response recovery", "largest ID-only deletion", "largest read-only guards", "largest folder navigation without rescanning", "bounded search results", "scoped search selection", "search page selection", "late search response", "search retry and malformed response", "search ID-only deletion", "bulk search save", "bulk search deletion review", "duplicate check, keep choice and reviewed deletion", "read-only search deletion disabled", "late zoom", "Other tile", "stale confirmation", "exact confirmation whitespace", "reachable long-path confirmation", "native modal keyboard focus and cancellation", "ID-only deletion", "revision refresh", "partial failure", "read-only", "acknowledged shutdown", "unconfirmed shutdown", "reconnect", "stop action ordering", "duplicate rescan guard", "rescan failure recovery", "rescan cancellation recovery", "toast dismissal integration", "bounded diagnostic integration"] : undefined });
     document.body.append(output);
     void fetch("/report", { method: "POST", body: output.textContent }).then(() => {
       if (passed) location.replace("/tests/toast_lifecycle_fixture.html");
@@ -1113,6 +1145,49 @@
     button("Storage map").click();
     await waitFor(() => rows().length === 129, "Map missing after search");
 
+    // Duplicates: the phone compares, the list offers a copy to keep per set,
+    // and the extra copies go through the same reviewed bulk delete as IDs.
+    button("Duplicates").click();
+    await waitFor(() => button("Find duplicates"), "Duplicate check intro missing");
+    check(!calls.some(call => call.command === "find_duplicates"), "Opening the tab started a duplicate check");
+    button("Find duplicates").click();
+    await waitFor(() => document.querySelector("#duplicates-cancel")
+      && document.body.textContent.includes("1 of 4 files · 25 B of 100 B read on the phone"), "Duplicate progress missing");
+    check(!button("Storage map") && !button("↻ Rescan"), "Other actions stayed enabled during the duplicate check");
+    document.querySelector("#duplicates-cancel").click();
+    await waitFor(() => button("Find duplicates") && !document.querySelector("#duplicates-cancel"), "Cancelled check did not return to the intro");
+    button("Find duplicates").click();
+    await waitFor(() => releaseDuplicates, "Second duplicate check did not start");
+    releaseDuplicates();
+    const duplicateGroups = () => [...document.querySelectorAll(".duplicate-group")];
+    await waitFor(() => duplicateGroups().length === 2, "Duplicate groups missing");
+    check(document.body.textContent.includes("2 sets of identical files · 5 copies") && document.body.textContent.includes("1 changed since the scan"),
+      "Duplicate summary is wrong");
+    const keepRadios = group => [...group.querySelectorAll('input[type="radio"]')];
+    check(keepRadios(duplicateGroups()[0])[0].checked && keepRadios(duplicateGroups()[0])[0].getAttribute("aria-label").includes("file-10"),
+      "The oldest copy is not kept by default");
+    check(!document.querySelector("#duplicates-delete"), "Delete offered before any set was chosen");
+    keepRadios(duplicateGroups()[0])[2].click();
+    duplicateGroups()[0].querySelector('input[type="checkbox"]').click();
+    await waitFor(() => document.querySelector("#duplicates-delete")
+      && document.querySelector("#duplicates-selection").textContent.startsWith("2 extra copies selected"), "Duplicate selection missing");
+    document.querySelector("#duplicates-delete").click();
+    await waitFor(() => button("NUKE 2 ITEMS"), "Duplicate review dialog missing");
+    const reviewed = [...document.querySelectorAll('dialog[open] ul[aria-label="Items to delete"] li')].map(item => item.textContent);
+    check(reviewed.length === 2 && reviewed.some(text => text.includes("file-10")) && reviewed.some(text => text.includes("file-8"))
+      && !reviewed.some(text => text.includes("file-9")), "Review lists the wrong copies");
+    button("NUKE 2 ITEMS").click();
+    await waitFor(() => duplicateGroups().length === 1 && document.body.textContent.includes("1 set of identical files"), "Deleted set survived the refresh");
+    const duplicateDelete = calls.filter(call => call.command === "delete_items").at(-1).args.nodeIds;
+    check(duplicateDelete.length === 2 && duplicateDelete.includes(10) && duplicateDelete.includes(12), "Duplicate delete sent the wrong IDs");
+    // Show folder keeps the list, so coming back restores it as it was.
+    [...duplicateGroups()[0].querySelectorAll("button")].find(item => item.textContent === "Show folder").click();
+    await waitFor(() => rows().length === 129, "Show folder did not open the map");
+    button("Duplicates").click();
+    await waitFor(() => duplicateGroups().length === 1, "Duplicate list did not survive a trip to the map");
+    button("Storage map").click();
+    await waitFor(() => rows().length === 129, "Map missing after duplicates");
+
     zoomFolder();
     await waitFor(() => button("← Back to Root"), "Zoom navigation missing");
     button("← Back to Root").click();
@@ -1145,7 +1220,7 @@
     const shownBounds = zoomedViewport.getBoundingClientRect();
     const zoomedRoot = zoomedViewport.querySelector('[role="treeitem"][aria-level="1"]');
     const zoomQueries = calls.filter(call => call.command === "get_scan_view").length;
-    button("Package folders").focus();
+    button("Duplicates").focus();
     await pressKey("Tab");
     check(document.activeElement === mapToggle, "Map toggle is missing from the keyboard tab order");
     await pressKey("Enter");

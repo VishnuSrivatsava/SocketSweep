@@ -3,7 +3,7 @@
 Version 2 adds each entry's modification time (`mtime`); everything else is
 unchanged from version 1. The file keeps its v1 name so existing links work.
 
-`PING` retains authenticated protocol version 3 and advertises
+`PING` reports authenticated protocol version 5 and advertises
 `scan_stream_version: 2`. The desktop bridge requires both. Each connection
 still begins with `AUTH <64-hex-character session secret>\n`. The new command
 is `SCAN_STREAM <absolute root>\n`; legacy `SCAN` remains available for

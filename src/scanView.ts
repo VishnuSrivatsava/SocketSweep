@@ -155,6 +155,7 @@ export function parseNodeReference(value: unknown, expected: NodeContext): Pick<
   return { path: value.path, node: {
     id: node.id, parent_id: node.parent_id, name: node.name,
     type: node.type, size: node.size, counted: node.counted, child_count: node.child_count, can_delete: node.can_delete,
+    ...(node.modified === undefined ? {} : { modified: node.modified }),
   } };
 }
 

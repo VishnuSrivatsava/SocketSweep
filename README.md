@@ -107,6 +107,10 @@ See [classification rules and coverage](docs/file-types.md).
 **Search** finds entry names across the completed scan
 with bounded, fully paginated results. See [matching rules and bounds](docs/search.md).
 
+**Duplicates** finds files with identical contents. The phone compares them in
+place, so nothing is copied to the computer; you pick the copy to keep and
+review the rest before deleting. See [how files are compared](docs/duplicates.md).
+
 The Package folders view groups scanned app-related folders by package ID.
 See [coverage and recognized paths](docs/package-folders.md) for its limits.
 
@@ -274,7 +278,7 @@ configured path fails explicitly rather than selecting a different toolchain.
 
 *This generates the stripped `daemon` binary in the `engine/` directory and
 copies it into `src-tauri/bin/daemon`, which Tauri bundles. Rebuild after changing
-the daemon so local development uses the current protocol (v3).*
+the daemon so local development uses the current protocol (v5).*
 
 The default build creates all four Android ABIs and copies them into the Tauri
 resources. Use `--abi arm64-v8a`, `--abi armeabi-v7a`, `--abi x86`, or
@@ -296,10 +300,10 @@ For a controlled phone experiment across 1, 2, 4 and 8 workers, see
 [the verified scan benchmark](docs/scan-benchmark.md). It checks matching trees
 and reports scan/stream medians without changing the app's default.
 
-The app uses scan stream v1 (advertised alongside protocol v3): bounded JSON
+The app uses scan stream v2 (advertised alongside protocol v5): bounded JSON
 frames arrive during traversal, with partial counts/recent entries and a cancel
 button. Successful results require verified totals, a terminal completion frame
-and EOF. Rebuild the daemon before running this version locally; older v3
+and EOF. Rebuild the daemon before running this version locally; older
 binaries without the streaming capability are refused. See
 [the stream contract](docs/scan-stream-v1.md) for bounds, completion rules,
 cancellation and timing semantics. Results use the

@@ -1,6 +1,6 @@
 #pragma once
 
-// Authenticated single-file export read (protocol v4).
+// Authenticated single-file export read (protocol v4 and later).
 //
 // READ <absolute-path-under-scan-root>
 //   → {"status":"ok","size":N,"uid":U,"read_only":R}\n
@@ -67,64 +67,72 @@ inline bool relative_components(const std::string& root_path, const std::string&
     return true;
 }
 
-// Streams one regular file beneath the pinned scan root. Every failure before
-// the header is reported as a structured JSON error; after the header the
-// byte count is a promise — any shortfall simply ends the stream and the
-// receiving side treats the transfer as failed.
-inline void handle(int fd, const std::string& target) {
-    if (g_scan_root.fd.get() < 0) {
-        send_error(fd, "no_scan_root", "No completed scan to export from");
-        return;
-    }
-    if (!g_scan_root.unchanged()) {
-        send_error(fd, "scan_root_changed", "Scan root changed; rescan before exporting");
-        return;
-    }
+// Why opening a scanned file failed. Each maps to a fixed reply; no path or
+// name is ever echoed back.
+enum class OpenError { None, NoScanRoot, RootChanged, InvalidPath, Unavailable, NotRegular };
+
+// Opens one regular file strictly beneath the pinned scan root, one component
+// at a time with O_NOFOLLOW, and re-verifies the opened inode against its
+// lookup. On success `opened` owns the descriptor and `actual` its fstat.
+inline OpenError open_scanned(const std::string& target, safe_delete::Fd& opened,
+                              struct stat& actual) {
+    if (g_scan_root.fd.get() < 0) return OpenError::NoScanRoot;
+    if (!g_scan_root.unchanged()) return OpenError::RootChanged;
     std::vector<std::string> components;
     if (!relative_components(g_scan_root.path, target, cfg::MAX_DEPTH, components)) {
-        send_error(fd, "invalid_path",
-                   "Export target must be a regular file strictly inside the scan root");
-        return;
+        return OpenError::InvalidPath;
     }
-    if (components.empty()) {
-        // The scan root is a directory by definition, never the scanned file.
-        send_error(fd, "source_unavailable", "Source path is no longer the scanned regular file");
-        return;
-    }
+    // The scan root is a directory by definition, never the scanned file.
+    if (components.empty()) return OpenError::NotRegular;
 
     safe_delete::Result result;
     safe_delete::Walk walk(g_scan_root);
     for (size_t i = 0; i + 1 < components.size(); ++i) {
         struct stat expected{};
         if (::fstatat(walk.parent(), components[i].c_str(), &expected, AT_SYMLINK_NOFOLLOW) != 0 ||
-            !S_ISDIR(expected.st_mode)) {
-            send_error(fd, "source_unavailable", "Source path is no longer the scanned file");
-            return;
-        }
-        if (!walk.descend(components[i], expected, result)) {
-            send_error(fd, "source_unavailable", "Source path is no longer the scanned file");
-            return;
+            !S_ISDIR(expected.st_mode) || !walk.descend(components[i], expected, result)) {
+            return OpenError::Unavailable;
         }
     }
-
     struct stat expected{};
     if (::fstatat(walk.parent(), components.back().c_str(), &expected, AT_SYMLINK_NOFOLLOW) != 0) {
-        send_error(fd, "source_unavailable", "Source path is no longer the scanned file");
-        return;
+        return OpenError::Unavailable;
     }
-    if (S_ISLNK(expected.st_mode) || !S_ISREG(expected.st_mode)) {
-        send_error(fd, "source_unavailable", "Source path is no longer the scanned regular file");
-        return;
-    }
-    safe_delete::Fd opened(
+    if (S_ISLNK(expected.st_mode) || !S_ISREG(expected.st_mode)) return OpenError::NotRegular;
+    safe_delete::Fd file(
         ::openat(walk.parent(), components.back().c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC));
-    if (opened.get() < 0) {
+    if (file.get() < 0) return OpenError::Unavailable;
+    if (::fstat(file.get(), &actual) != 0 || !safe_delete::same_entry(expected, actual) ||
+        !S_ISREG(actual.st_mode) || actual.st_size < 0) {
+        return OpenError::NotRegular;
+    }
+    opened = std::move(file);
+    return OpenError::None;
+}
+
+// Streams one regular file beneath the pinned scan root. Every failure before
+// the header is reported as a structured JSON error; after the header the
+// byte count is a promise — any shortfall simply ends the stream and the
+// receiving side treats the transfer as failed.
+inline void handle(int fd, const std::string& target) {
+    safe_delete::Fd opened(-1);
+    struct stat actual{};
+    switch (open_scanned(target, opened, actual)) {
+    case OpenError::None: break;
+    case OpenError::NoScanRoot:
+        send_error(fd, "no_scan_root", "No completed scan to export from");
+        return;
+    case OpenError::RootChanged:
+        send_error(fd, "scan_root_changed", "Scan root changed; rescan before exporting");
+        return;
+    case OpenError::InvalidPath:
+        send_error(fd, "invalid_path",
+                   "Export target must be a regular file strictly inside the scan root");
+        return;
+    case OpenError::Unavailable:
         send_error(fd, "source_unavailable", "Source path is no longer the scanned file");
         return;
-    }
-    struct stat actual{};
-    if (::fstat(opened.get(), &actual) != 0 || !safe_delete::same_entry(expected, actual) ||
-        !S_ISREG(actual.st_mode) || actual.st_size < 0) {
+    case OpenError::NotRegular:
         send_error(fd, "source_unavailable", "Source path is no longer the scanned regular file");
         return;
     }

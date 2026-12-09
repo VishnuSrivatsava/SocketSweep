@@ -12,6 +12,8 @@ import { SearchFiles } from "./SearchFiles";
 import { FileTypes } from "./FileTypes";
 import { AppUsage } from "./AppUsage";
 import { ScanHistory } from "./ScanHistory";
+import { DuplicateFiles } from "./DuplicateFiles";
+import type { DuplicatePage, DuplicateProgress } from "./duplicateResults";
 
 // ── Stat Card ───────────────────────────────────────────────────────────────
 
@@ -33,6 +35,9 @@ export function ResultScreen({
   onNuke,
   onExport,
   onExportMany,
+  duplicateCheck = null,
+  onFindDuplicates,
+  onCancelDuplicates,
   busy,
   deviceSerial,
   deviceLabel,
@@ -43,6 +48,9 @@ export function ResultScreen({
   onNuke: (nodeIds: number | number[], trigger: HTMLButtonElement) => void;
   onExport: (nodeId: number, name: string, size: number) => void;
   onExportMany?: (nodeIds: number[]) => void;
+  duplicateCheck?: (DuplicateProgress & { cancelling: boolean }) | null;
+  onFindDuplicates?: () => Promise<DuplicatePage | null>;
+  onCancelDuplicates?: () => void;
   busy: boolean;
   deviceSerial: string;
   deviceLabel: string;
@@ -50,8 +58,11 @@ export function ResultScreen({
   const mapPanelId = useId();
   const [zoomId, setZoomId] = useState(data.root.id);
   const [expanded, setExpanded] = useState(() => new Set([data.root.id]));
-  const [mode, setMode] = useState<"map" | "largest" | "types" | "search" | "apps">("map");
+  const [mode, setMode] = useState<"map" | "largest" | "types" | "search" | "apps" | "duplicates">("map");
   const [searchFolder, setSearchFolder] = useState<SearchFolder | null>(null);
+  // Once opened, the duplicate list stays mounted (hidden), so a trip to a
+  // copy's folder keeps the page and the copies chosen to keep.
+  const [duplicatesOpened, setDuplicatesOpened] = useState(false);
   const [searchVisit, setSearchVisit] = useState(0);
   const [searchReturn, setSearchReturn] = useState<number | null>(null);
   const searchPanel = useRef<HTMLDivElement>(null);
@@ -191,6 +202,8 @@ export function ResultScreen({
             className={`px-3 py-2 rounded-lg text-xs ${mode === "search" ? "bg-zinc-700 text-white" : "bg-zinc-900 text-zinc-400"}`}>Search</button>
           <button aria-pressed={mode === "apps"} disabled={busy} onClick={() => selectView("apps")}
             className={`px-3 py-2 rounded-lg text-xs ${mode === "apps" ? "bg-zinc-700 text-white" : "bg-zinc-900 text-zinc-400"}`}>Package folders</button>
+          {onFindDuplicates && <button aria-pressed={mode === "duplicates"} disabled={busy} onClick={() => { setDuplicatesOpened(true); selectView("duplicates"); }}
+            className={`px-3 py-2 rounded-lg text-xs ${mode === "duplicates" ? "bg-zinc-700 text-white" : "bg-zinc-900 text-zinc-400"}`}>Duplicates</button>}
         </div>
         {mode === "map" && searchReturn !== null && (
           <button type="button" ref={searchBackButton} disabled={busy} onClick={() => setMode("search")}
@@ -223,6 +236,11 @@ export function ResultScreen({
             busy={busy} onZoom={zoomFromSearch} onNuke={onNuke} onNukeSelected={onNuke} onExport={onExport} onExportSelected={onExportMany} />
         </div>
       )}
+      {duplicatesOpened && onFindDuplicates && <div hidden={mode !== "duplicates"}
+        className={mode === "duplicates" ? "flex flex-col flex-1 min-h-0" : "hidden"}>
+        <DuplicateFiles scope={data} busy={busy} check={duplicateCheck}
+          onFind={onFindDuplicates} onCancel={() => onCancelDuplicates?.()} onZoom={onZoom} onNuke={onNuke} />
+      </div>}
       {mode === "apps" ? <AppUsage key={data.revision} scope={data} busy={busy} /> : mode === "types" ? <FileTypes scope={data} busy={busy} onZoom={onZoom} onNuke={onNuke} onExport={onExport} /> : mode === "largest" ? <LargestFiles scope={data} busy={busy} onZoom={onZoom} onNuke={onNuke} onExport={onExport} /> : mode === "map" && <div className={`flex-1 min-h-0 grid gap-3 px-4 pb-3 ${mapVisible
         ? "grid-rows-[7rem_minmax(0,1fr)] md:grid-rows-1 md:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]"
         : "grid-cols-1 grid-rows-1"}`}>
