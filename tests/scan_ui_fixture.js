@@ -135,7 +135,7 @@
     invoke: async (command, args = {}) => {
       calls.push({ command, args });
       // Every scan-scoped command must name the phone this window connected.
-      if (["delete_item", "export_file", "get_scan_view", "get_scan_node", "get_largest_files", "get_file_types",
+      if (["delete_item", "delete_items", "export_file", "get_scan_view", "get_scan_node", "get_largest_files", "get_file_types",
         "get_app_usage", "get_search_results", "get_scan_comparison"].includes(command)) {
         check(args.serial === activeDevice, `${command} targeted ${args.serial}, not the connected ${activeDevice}`);
       }
@@ -314,6 +314,16 @@
         revision++;
         return JSON.stringify({ summary: summary(), message: "Deleted fixture item", removed: { files: 1, dirs: 0, size: selected.node.size } });
       }
+      if (command === "delete_items") {
+        check(!("path" in args) && !("paths" in args), "Frontend passed destructive paths");
+        check(Array.isArray(args.nodeIds) && args.nodeIds.length > 1 && new Set(args.nodeIds).size === args.nodeIds.length
+          && !args.nodeIds.includes(0) && !readOnly, "Unsafe mock bulk deletion");
+        check(args.revision === revision, "Bulk deletion used a stale revision");
+        const size = args.nodeIds.reduce((sum, id) => sum + detail(id).node.size, 0);
+        rootChildren = rootChildren.filter(item => !args.nodeIds.includes(item.id));
+        revision += args.nodeIds.length;
+        return JSON.stringify({ summary: summary(), message: `Deleted ${args.nodeIds.length} items`, removed: { files: args.nodeIds.length, dirs: 0, size } });
+      }
       throw Error(`Unexpected IPC ${command}`);
     },
   };
@@ -329,7 +339,7 @@
   const report = (passed, error) => {
     const output = document.createElement("pre");
     output.id = "scan-test-report";
-    output.textContent = JSON.stringify({ fixture: "scan-ui", passed, error, ipc_calls: calls.length, wide_paging: widePaging, expanded_tree: expandedTree, checks: passed ? ["offline fonts under CSP", "bounded collapsed discovery diagnostics", "discovery retry recovery", "setup alignment", "result fonts", "file label semantics", "usable file workspace", "keyboard storage map visibility", "collapsible diagnostics", "complete paging", "directory paging focus and retries", "expanded-tree row growth and keyboard focus", "first-scan comparison", "unchanged comparison after rescan", "deletion delta comparison", "cross-device comparison isolation", "bounded package-folder paging and coverage", "analysis paging keyboard focus", "package query retries and stale replies", "bounded file-type totals", "file-type retry and malformed response", "file-type generation and deletion revision", "file-type coverage and empty scan", "file-type drilldown paging, keyboard and revision", "bounded largest files", "late largest response", "largest query retry", "malformed largest response recovery", "largest ID-only deletion", "largest read-only guards", "largest folder navigation without rescanning", "bounded search results", "scoped search selection", "search page selection", "late search response", "search retry and malformed response", "search ID-only deletion", "read-only search deletion disabled", "late zoom", "Other tile", "stale confirmation", "exact confirmation whitespace", "reachable long-path confirmation", "native modal keyboard focus and cancellation", "ID-only deletion", "revision refresh", "partial failure", "read-only", "acknowledged shutdown", "unconfirmed shutdown", "reconnect", "stop action ordering", "duplicate rescan guard", "rescan failure recovery", "rescan cancellation recovery", "toast dismissal integration", "bounded diagnostic integration"] : undefined });
+    output.textContent = JSON.stringify({ fixture: "scan-ui", passed, error, ipc_calls: calls.length, wide_paging: widePaging, expanded_tree: expandedTree, checks: passed ? ["offline fonts under CSP", "bounded collapsed discovery diagnostics", "discovery retry recovery", "setup alignment", "result fonts", "file label semantics", "usable file workspace", "keyboard storage map visibility", "collapsible diagnostics", "complete paging", "directory paging focus and retries", "expanded-tree row growth and keyboard focus", "first-scan comparison", "unchanged comparison after rescan", "deletion delta comparison", "cross-device comparison isolation", "bounded package-folder paging and coverage", "analysis paging keyboard focus", "package query retries and stale replies", "bounded file-type totals", "file-type retry and malformed response", "file-type generation and deletion revision", "file-type coverage and empty scan", "file-type drilldown paging, keyboard and revision", "bounded largest files", "late largest response", "largest query retry", "malformed largest response recovery", "largest ID-only deletion", "largest read-only guards", "largest folder navigation without rescanning", "bounded search results", "scoped search selection", "search page selection", "late search response", "search retry and malformed response", "search ID-only deletion", "bulk search deletion review", "read-only search deletion disabled", "late zoom", "Other tile", "stale confirmation", "exact confirmation whitespace", "reachable long-path confirmation", "native modal keyboard focus and cancellation", "ID-only deletion", "revision refresh", "partial failure", "read-only", "acknowledged shutdown", "unconfirmed shutdown", "reconnect", "stop action ordering", "duplicate rescan guard", "rescan failure recovery", "rescan cancellation recovery", "toast dismissal integration", "bounded diagnostic integration"] : undefined });
     document.body.append(output);
     void fetch("/report", { method: "POST", body: output.textContent }).then(() => {
       if (passed) location.replace("/tests/toast_lifecycle_fixture.html");
@@ -1027,6 +1037,34 @@
     check(!searchCheckbox().checked && !selectionCount(), "Selection survived a deletion revision");
     check(calls.filter(call => call.command === "delete_item").length === deletesBeforeSearch + 1, "Search deletion count wrong");
     check(calls.filter(item => item.command === "run_scan").length === scanCount + 1, "Search browsing rescanned the phone");
+
+    // Bulk delete: the selection is reviewed in one dialog and sent as IDs only.
+    searchFor("file-21");
+    await waitFor(() => searchRows().length === 11, "Bulk-delete search results missing");
+    check(!button("Delete selected"), "Delete selected offered with nothing selected");
+    const bulkRows = searchRows().slice(0, 2);
+    const bulkLabels = bulkRows.map(row => row.querySelector('[aria-label^="Delete "]').getAttribute("aria-label"));
+    bulkRows.forEach(row => searchCheckbox(row).click());
+    await waitFor(() => selectionCount() === "2 files selected" && button("Delete selected"), "Delete selected missing");
+    const bulkTrigger = button("Delete selected");
+    bulkTrigger.click();
+    await waitFor(() => button("NUKE 2 ITEMS"), "Bulk review dialog missing");
+    const bulkDialog = document.querySelector("dialog[open]");
+    check(document.getElementById(bulkDialog.getAttribute("aria-labelledby"))?.textContent.trim() === "Delete 2 items?",
+      "Bulk review has the wrong title");
+    check(bulkDialog.querySelectorAll('ul[aria-label="Items to delete"] li').length === 2, "Bulk review does not list every item");
+    button("Cancel").click();
+    await waitFor(() => !document.querySelector("dialog[open]") && document.activeElement === bulkTrigger, "Bulk review cancel did not restore focus");
+    check(!calls.some(call => call.command === "delete_items"), "Cancelled bulk review issued a delete");
+    const singleDeletes = calls.filter(call => call.command === "delete_item").length;
+    bulkTrigger.click();
+    await waitFor(() => button("NUKE 2 ITEMS"), "Bulk review did not reopen");
+    button("NUKE 2 ITEMS").click();
+    await waitFor(() => bulkLabels.every(label => !document.querySelector(`[aria-label="${label}"]`)), "Bulk-deleted rows survived the refresh");
+    const bulkCall = calls.filter(call => call.command === "delete_items");
+    check(bulkCall.length === 1 && bulkCall[0].args.nodeIds.length === 2
+      && calls.filter(call => call.command === "delete_item").length === singleDeletes, "Bulk delete was not one ID-only request");
+    await waitFor(() => !selectionCount() && !button("Delete selected"), "Selection survived the bulk deletion");
     button("Storage map").click();
     await waitFor(() => rows().length === 129, "Map missing after search");
 

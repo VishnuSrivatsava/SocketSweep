@@ -864,6 +864,31 @@ impl Catalog {
             path: self.path(id),
         })
     }
+    /// Checks a whole bulk-delete selection before anything is deleted: every
+    /// entry must be deletable on its own, listed once, and not inside another
+    /// selected entry, so each later delete targets a node that still exists.
+    pub fn check_delete_many(&self, generation: &str, revision: u32, ids: &[u32]) -> Result<(), String> {
+        self.scope(generation, revision)?;
+        let selected: std::collections::HashSet<u32> = ids.iter().copied().collect();
+        if selected.len() != ids.len() {
+            return Err("The selection lists an item twice.".into());
+        }
+        let count = u32::try_from(ids.len()).map_err(|_| "Too many items selected.")?;
+        self.revision
+            .checked_add(count)
+            .ok_or("Scan revision limit reached; rescan first.")?;
+        for &id in ids {
+            self.prepare_delete(generation, revision, id)?;
+            let mut ancestor = self.response.nodes[id as usize].parent;
+            while ancestor != NONE {
+                if selected.contains(&ancestor) {
+                    return Err("The selection includes an item inside another selected folder.".into());
+                }
+                ancestor = self.response.nodes[ancestor as usize].parent;
+            }
+        }
+        Ok(())
+    }
     /// Export eligibility follows the documented shared-storage policy even
     /// when the session runs with root access: only regular files scanned
     /// from shared storage are exportable, and the daemon structurally
@@ -1283,6 +1308,39 @@ mod tests {
         assert!(Catalog::new(inconsistent, "generation-a".into())
             .file_types_json("generation-a", 0)
             .is_err());
+    }
+
+    #[test]
+    fn bulk_delete_selections_are_checked_before_anything_is_deleted() {
+        let entries = vec![
+            root(),
+            entry(1, Some(0), "folder", "directory", 0, true),
+            entry(2, Some(1), "inside.jpg", "file", 5, true),
+            entry(3, Some(0), "a.jpg", "file", 7, true),
+            entry(4, Some(0), "b.jpg", "file", 9, true),
+        ];
+        let mut store = Some(Catalog::new(fixture(&entries, false), "generation-a".into()));
+        let catalog = store.as_ref().unwrap();
+        catalog.check_delete_many("generation-a", 0, &[3, 4, 2]).unwrap();
+        assert!(catalog.check_delete_many("old", 0, &[3]).is_err(), "stale scope accepted");
+        assert!(catalog.check_delete_many("generation-a", 0, &[3, 3]).is_err(), "duplicate accepted");
+        assert!(catalog.check_delete_many("generation-a", 0, &[0]).is_err(), "scan root accepted");
+        assert!(catalog.check_delete_many("generation-a", 0, &[9]).is_err(), "unknown id accepted");
+        let nested = catalog.check_delete_many("generation-a", 0, &[2, 1]).unwrap_err();
+        assert!(nested.contains("inside another"), "{nested}");
+
+        // Deleting one by one keeps the other selected IDs valid at each new revision.
+        for (revision, id) in [3_u32, 4].into_iter().enumerate() {
+            let plan = store.as_ref().unwrap().prepare_delete("generation-a", revision as u32, id).unwrap();
+            finish_delete(&mut store, &plan, success()).unwrap();
+        }
+        let catalog = store.as_ref().unwrap();
+        assert_eq!(catalog.total_size(), 5);
+        assert!(catalog.check_delete_many("generation-a", 2, &[3]).is_err(), "deleted entry accepted");
+        catalog.check_delete_many("generation-a", 2, &[2]).unwrap();
+
+        let read_only = Catalog::new(fixture(&entries, true), "generation-b".into());
+        assert!(read_only.check_delete_many("generation-b", 0, &[3]).is_err(), "read-only scan accepted");
     }
 
     #[test]
@@ -1769,6 +1827,68 @@ mod tests {
         crate::finish_delete("phone-b", &plan, Ok(r#"{"status":"ok","message":"deleted"}"#.into())).unwrap();
         assert!(crate::get_scan_view("phone-b".into(), "generation".into(), 1, 0, None).is_ok());
     }
+    /// A daemon that answers each DELETE with the next reply and records the
+    /// paths it was asked to delete.
+    fn delete_daemon(replies: Vec<&'static str>) -> (std::net::SocketAddr, std::sync::mpsc::Receiver<String>) {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (paths, received) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for reply in replies {
+                let Ok((socket, _)) = listener.accept() else { return };
+                let mut reader = BufReader::new(socket.try_clone().unwrap());
+                let (mut auth, mut command) = (String::new(), String::new());
+                reader.read_line(&mut auth).unwrap();
+                reader.read_line(&mut command).unwrap();
+                let _ = paths.send(command.trim_end().trim_start_matches("DELETE ").to_string());
+                let mut socket = socket;
+                socket.write_all(reply.as_bytes()).unwrap();
+            }
+        });
+        (address, received)
+    }
+
+    #[test]
+    fn bulk_delete_runs_in_order_and_stops_at_the_first_failure() {
+        let _globals = crate::TEST_GLOBALS.lock().unwrap();
+        let _reset = crate::tests::SessionsReset;
+        let ok = "{\"status\":\"ok\",\"message\":\"deleted\"}\n";
+        let failed = "{\"status\":\"error\",\"message\":\"Permission denied\"}\n";
+        let install = |replies| {
+            let (address, paths) = delete_daemon(replies);
+            crate::sessions().unwrap().clear();
+            crate::publish_session("phone".into(), crate::session::Session::test_session_at("phone", address)).unwrap();
+            crate::scan_stores().unwrap().insert("phone".into(),
+                Catalog::new(fixture(&wide(4), false), "generation".into()).for_device("phone".into()));
+            paths
+        };
+
+        let paths = install(vec![ok, ok, ok]);
+        let raw = crate::delete_items("phone".into(), "generation".into(), 0, vec![3, 1, 4]).unwrap();
+        let result: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(result["summary"]["revision"], 3);
+        assert_eq!(result["message"], "Deleted 3 items");
+        assert_eq!(result["removed"], json!({ "size": 3 + 1 + 4, "files": 3, "dirs": 0 }));
+        let sent: Vec<String> = paths.try_iter().collect();
+        assert_eq!(sent, ["/fixture/file-00001", "/fixture/file-00003", "/fixture/file-00000"]);
+
+        // A failure stops the run and discards the scan.
+        let paths = install(vec![ok, failed, ok]);
+        let error = crate::delete_items("phone".into(), "generation".into(), 0, vec![1, 2, 3]).unwrap_err();
+        assert!(error.starts_with("Deleted 1 of 3 items, then stopped: Permission denied"), "{error}");
+        assert_eq!(paths.try_iter().count(), 2, "kept deleting after a failure");
+        assert!(crate::get_scan_view("phone".into(), "generation".into(), 1, 0, None).is_err());
+
+        // A bad selection deletes nothing and keeps the scan.
+        let paths = install(vec![ok]);
+        assert!(crate::delete_items("phone".into(), "generation".into(), 0, vec![1, 1]).is_err());
+        assert!(crate::delete_items("phone".into(), "generation".into(), 0, vec![]).is_err());
+        assert!(crate::delete_items("phone".into(), "generation".into(), 0, vec![1; crate::MAX_BULK_DELETE + 1]).is_err());
+        assert!(crate::get_scan_view("phone".into(), "generation".into(), 0, 0, None).is_ok());
+        assert_eq!(paths.try_iter().count(), 0, "a rejected selection reached the phone");
+    }
+
     #[test]
     fn exact_names_are_preserved_and_unrepresentable_deletes_are_blocked() {
         let entries = vec![
