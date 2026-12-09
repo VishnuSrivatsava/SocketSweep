@@ -394,7 +394,7 @@ export function useDeviceWorkspace(
         : `Archived ${archived.toLocaleString("en-US")} of ${count.toLocaleString("en-US")} files to ${result.folder}, freeing ${formatBytes(result.removed.size)}`
           + (kept ? ` · ${kept.toLocaleString("en-US")} kept on the phone` : "");
       toast(result.stopped && !result.cancelled ? `${message}. Stopped: ${result.stopped}` : message,
-        kept === 0 ? "success" : result.cancelled ? "info" : "error");
+        kept === 0 ? "success" : result.stopped && !result.cancelled ? "error" : "info");
       log(`[ARCHIVE] ${message}${result.stopped ? `. Stopped: ${result.stopped}` : ""}`);
       if (result.caveat) toast(result.caveat, "info");
       if (result.scanLost) {
