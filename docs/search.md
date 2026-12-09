@@ -62,6 +62,16 @@ current search. Choose **Clear selection** to start over. A different query, fol
 scope, or scan clears the selection. Deleting a file also clears it by
 advancing the current scan revision.
 
+**Delete selected** opens one review dialog. It lists every selected file
+with its size, and the total space freed. Up to 1,000 files can be deleted
+at once. On confirm, `delete_items` checks the whole selection before it
+deletes anything: each item must be deletable on its own, listed once, and
+not inside another selected folder. It then deletes the items one at a time,
+in order, through the same anchored daemon `DELETE` as a single delete. The
+first failure stops the run, and the scan is discarded as for any failed
+delete, because the phone may have changed. The error says how many items
+were deleted first.
+
 ## Bounds and measurements
 
 The response is bounded by the 1 MiB scan-query limit. The backend measures

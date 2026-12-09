@@ -57,6 +57,20 @@ export async function deleteScanNode(scope: ScanScope, nodeId: number) {
 }
 
 
+/** The most items one bulk delete accepts; matches the Rust command. */
+export const MAX_BULK_DELETE = 1000;
+
+/** Deletes reviewed items in order; the first failure stops the run. */
+export async function deleteScanNodes(scope: ScanScope, nodeIds: number[]) {
+  const raw = await invoke<string>("delete_items", { serial: scope.serial, generation: scope.generation, revision: scope.revision, nodeIds });
+  const result = parseDeleteResult(JSON.parse(raw));
+  if (result.summary.serial !== scope.serial || result.summary.generation !== scope.generation
+    || result.summary.revision !== scope.revision + nodeIds.length) {
+    throw new Error("Deletion returned an unexpected scan snapshot");
+  }
+  return result;
+}
+
 export async function getAppUsage(scope: Parameters<typeof parseAppUsage>[1], skip: number, sort: AppUsageSort) {
   const raw = await invoke<string>("get_app_usage", { serial: scope.serial, generation: scope.generation, revision: scope.revision, skip, sort });
   return parseAppUsage(raw, scope, skip, sort);

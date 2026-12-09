@@ -1,17 +1,24 @@
 import { useId, useLayoutEffect, useRef } from "react";
 import { IconNuke } from "./Icons";
+import { formatBytes } from "./formatBytes";
 
-export function DeleteConfirmation({ path, trigger, onCancel, onConfirm }: {
-  path: string;
+/** Confirms one item, or reviews several before they are deleted together. */
+export function DeleteConfirmation({ items, trigger, onCancel, onConfirm }: {
+  items: { path: string; size: number }[];
   trigger: HTMLButtonElement;
   onCancel: () => void;
   onConfirm: () => void;
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
-  const pathRef = useRef<HTMLParagraphElement>(null);
+  const pathRef = useRef<HTMLParagraphElement & HTMLDivElement>(null);
   const confirmRef = useRef<HTMLButtonElement>(null);
   const titleId = useId();
+  const count = items.length.toLocaleString("en-US");
+  const many = items.length > 1;
+  const total = items.reduce((sum, item) => sum + item.size, 0);
+  // One path stays a paragraph; a list needs a block that may hold one.
+  const PathBox = many ? "div" : "p";
   const descriptionId = useId();
   useLayoutEffect(() => {
     const dialog = dialogRef.current;
@@ -42,14 +49,22 @@ export function DeleteConfirmation({ path, trigger, onCancel, onConfirm }: {
       <div className="w-10 h-10 rounded-full bg-red-500/10 flex items-center justify-center text-red-500">
         <IconNuke />
       </div>
-      <h3 id={titleId} className="text-lg font-bold text-zinc-100">Delete Item?</h3>
+      <h3 id={titleId} className="text-lg font-bold text-zinc-100">
+        {many ? `Delete ${count} items?` : "Delete Item?"}
+      </h3>
     </div>
     <p id={descriptionId} className="text-sm text-zinc-400 mb-2 shrink-0">
-      Are you sure you want to permanently delete:
+      {many
+        ? `This permanently deletes these ${count} items and frees ${formatBytes(total)}. Deletion stops at the first item that fails.`
+        : "Are you sure you want to permanently delete:"}
     </p>
-    <p ref={pathRef} tabIndex={0} className="min-h-0 overflow-y-auto focus-visible:outline-2 focus-visible:outline-accent-400 text-sm font-mono text-zinc-300 bg-zinc-950 p-2 rounded-lg whitespace-break-spaces break-all border border-zinc-800 mb-6">
-      {path}
-    </p>
+    <PathBox ref={pathRef} tabIndex={0} className="min-h-0 overflow-y-auto focus-visible:outline-2 focus-visible:outline-accent-400 text-sm font-mono text-zinc-300 bg-zinc-950 p-2 rounded-lg whitespace-break-spaces break-all border border-zinc-800 mb-6">
+      {many
+        ? <ul aria-label="Items to delete" className="space-y-1">
+          {items.map(item => <li key={item.path}>{item.path} <span className="text-zinc-500">({formatBytes(item.size)})</span></li>)}
+        </ul>
+        : items[0]?.path}
+    </PathBox>
     <div className="flex items-center gap-3 justify-end shrink-0">
       <button ref={cancelRef} type="button" onClick={onCancel}
         className="px-4 py-2 rounded-lg text-sm font-medium text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800 transition-colors">
@@ -57,7 +72,7 @@ export function DeleteConfirmation({ path, trigger, onCancel, onConfirm }: {
       </button>
       <button ref={confirmRef} type="button" onClick={onConfirm}
         className="px-4 py-2 rounded-lg text-sm font-bold bg-red-600 hover:bg-red-500 text-white transition-colors shadow-lg shadow-red-500/20">
-        NUKE IT
+        {many ? `NUKE ${count} ITEMS` : "NUKE IT"}
       </button>
     </div>
   </dialog>;

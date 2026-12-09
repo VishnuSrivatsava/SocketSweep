@@ -875,6 +875,40 @@ fn delete_item(serial: String, generation: String, revision: u32, node_id: u32) 
     finish_delete(&serial, &plan, response)
 }
 
+/// The most items one bulk delete accepts; the review dialog lists them all.
+const MAX_BULK_DELETE: usize = 1000;
+
+/// Deletes several reviewed items, one at a time, under one operation lock.
+/// The whole selection is checked first, so a bad selection deletes nothing.
+/// The first failure stops the run and, like a single delete, discards the
+/// scan, because the phone may have changed.
+#[tauri::command(async)]
+fn delete_items(serial: String, generation: String, revision: u32, node_ids: Vec<u32>) -> Result<String, String> {
+    if node_ids.is_empty() || node_ids.len() > MAX_BULK_DELETE {
+        return Err(format!("Select between 1 and {MAX_BULK_DELETE} items to delete."));
+    }
+    lock_operation!(&serial);
+    with_catalog(&serial, |catalog| catalog.check_delete_many(&generation, revision, &node_ids))?;
+    let total = node_ids.len();
+    let (mut size, mut files, mut dirs) = (0_u64, 0_u64, 0_u64);
+    let mut last = serde_json::Value::Null;
+    for (done, (node_id, revision)) in node_ids.iter().zip(revision..).enumerate() {
+        let stopped = |error: String| format!("Deleted {done} of {total} items, then stopped: {error}");
+        let plan = with_catalog(&serial, |catalog| catalog.prepare_delete(&generation, revision, *node_id))
+            .map_err(stopped)?;
+        let response = daemon_command(&serial, &format!("DELETE {}", plan.path));
+        let raw = finish_delete(&serial, &plan, response).map_err(stopped)?;
+        last = serde_json::from_str(&raw).map_err(|_| stopped("Invalid deletion result".into()))?;
+        let removed = &last["removed"];
+        size = size.saturating_add(removed["size"].as_u64().unwrap_or(0));
+        files = files.saturating_add(removed["files"].as_u64().unwrap_or(0));
+        dirs = dirs.saturating_add(removed["dirs"].as_u64().unwrap_or(0));
+    }
+    last["message"] = format!("Deleted {total} items").into();
+    last["removed"] = serde_json::json!({ "size": size, "files": files, "dirs": dirs });
+    Ok(last.to_string())
+}
+
 /// Applies a delete result to `serial`'s scan. A failure discards only that
 /// phone's scan; other phones keep working.
 fn finish_delete(
@@ -1047,6 +1081,7 @@ pub fn run() {
             stop_daemon,
             adopt_sessions,
             delete_item,
+            delete_items,
             export_file,
             cancel_export,
             acknowledge_export_progress,

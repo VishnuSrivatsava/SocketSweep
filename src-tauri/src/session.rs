@@ -239,6 +239,14 @@ impl Session {
         session
     }
 
+    /// A normal-mode session whose daemon is a test server at `address`.
+    #[cfg(test)]
+    pub fn test_session_at(serial: &str, address: SocketAddr) -> Self {
+        let mut session = Self::new(PathBuf::from("fixture-adb"), serial.into()).unwrap();
+        session.connection.address = address;
+        session
+    }
+
     #[cfg(test)]
     pub fn start(
         adb: PathBuf,

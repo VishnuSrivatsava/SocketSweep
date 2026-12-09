@@ -1,10 +1,10 @@
 import { useState, useCallback, useEffect, useRef } from "react";
 import { invoke, Channel } from "@tauri-apps/api/core";
-import { deleteScanNode, getScanNode, exportScanFile, cancelExport } from "./scanIpc";
+import { deleteScanNode, deleteScanNodes, getScanNode, exportScanFile, cancelExport, MAX_BULK_DELETE } from "./scanIpc";
 import { confirmDaemonShutdown, stopDaemon } from "./daemonIpc";
 import { formatBytes } from "./formatBytes";
 import { sameScan } from "./scanView";
-import type { ScanResponse, NodeDetail } from "./scanView";
+import type { ScanResponse, NodeDetail, ScanScope } from "./scanView";
 import { parseExportProgress, classifyExportError } from "./exportTransfer";
 import type { ExportStage } from "./exportTransfer";
 import { useScanRequest } from "./useScanRequest";
@@ -25,6 +25,12 @@ export interface DeviceWorkspaceSpec {
 }
 
 export type WorkspacePhase = "scanning" | "result" | "ending";
+
+/** What the delete dialog shows: fresh details for every item, from one scan. */
+export interface DeleteReview extends ScanScope {
+  items: NodeDetail[];
+  trigger: HTMLButtonElement;
+}
 
 /** What the tab strip shows for a workspace it does not render. */
 export interface WorkspaceStatus {
@@ -72,7 +78,7 @@ export function useDeviceWorkspace(
   // The first scan starts on mount, so the workspace begins with its guard held.
   const actionPending = useRef(adopted === null);
   const confirmationRequest = useRef(0);
-  const [confirmDelete, setConfirmDelete] = useState<(NodeDetail & { trigger: HTMLButtonElement }) | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<DeleteReview | null>(null);
   const activeRef = useRef(active);
   const { scanProgress, cancelling, runScan, cancelScan } = useScanRequest(toast);
 
@@ -163,15 +169,22 @@ export function useDeviceWorkspace(
   }, [serial, spec, toast, log, onEnded]);
 
   // Resolve confirmation details separately; destructive IPC accepts only IDs.
-  const handleNuke = useCallback(async (nodeId: number, trigger: HTMLButtonElement) => {
+  // Several IDs come from a selection, such as checked search results.
+  const handleNuke = useCallback(async (nodeIds: number | number[], trigger: HTMLButtonElement) => {
     const scope = snapshot.current;
-    if (!scope || scope.read_only || actionPending.current) return;
+    const ids = Array.isArray(nodeIds) ? nodeIds : [nodeIds];
+    if (!scope || scope.read_only || actionPending.current || ids.length === 0) return;
+    if (ids.length > MAX_BULK_DELETE) {
+      toast(`Select at most ${MAX_BULK_DELETE.toLocaleString("en-US")} items to delete at once.`, "info");
+      return;
+    }
     const request = ++confirmationRequest.current;
     try {
-      const detail = await getScanNode(scope, nodeId);
+      const items = await Promise.all(ids.map(id => getScanNode(scope, id)));
       if (request === confirmationRequest.current && activeRef.current && !actionPending.current
-        && sameScan(snapshot.current, scope) && detail.node.can_delete) {
-        setConfirmDelete({ ...detail, trigger });
+        && sameScan(snapshot.current, scope) && items.every(item => item.node.can_delete)) {
+        const { serial, generation, revision } = scope;
+        setConfirmDelete({ serial, generation, revision, items, trigger });
       }
     } catch (err) {
       if (request === confirmationRequest.current && sameScan(snapshot.current, scope)) toast(String(err), "error");
@@ -185,14 +198,18 @@ export function useDeviceWorkspace(
     if (!target || actionPending.current || !sameScan(snapshot.current, target)) return;
     actionPending.current = true;
     setBusy(true);
-    log(`[DELETE] Requesting deletion of ${target.path}...`);
+    const [first] = target.items;
+    const many = target.items.length > 1;
+    log(many ? `[DELETE] Requesting deletion of ${target.items.length} items...` : `[DELETE] Requesting deletion of ${first.path}...`);
     let ended = false;
     try {
-      const result = await deleteScanNode(target, target.node.id);
+      const result = many
+        ? await deleteScanNodes(target, target.items.map(item => item.node.id))
+        : await deleteScanNode(target, first.node.id);
       if (!sameScan(snapshot.current, target)) return;
       snapshot.current = result.summary;
       setScanData(result.summary);
-      toast(`Successfully deleted ${target.node.name}`, "success");
+      toast(many ? `Deleted ${target.items.length} items (${formatBytes(result.removed.size)})` : `Successfully deleted ${first.node.name}`, "success");
       log(`[DELETE] Success: ${result.message}`);
       log(`[DELETE] Scan updated (removed ${result.removed.files} files, ${result.removed.dirs} dirs, ${formatBytes(result.removed.size)})`);
     } catch (err: unknown) {

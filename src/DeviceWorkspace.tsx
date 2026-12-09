@@ -54,7 +54,7 @@ export function DeviceWorkspace({ spec, label, active, pushToast, addLog, onEnde
         </p>
       )}
       {confirmDelete && <DeleteConfirmation
-        path={confirmDelete.path}
+        items={confirmDelete.items.map(item => ({ path: item.path, size: item.node.size }))}
         trigger={confirmDelete.trigger}
         onCancel={workspace.cancelDelete}
         onConfirm={workspace.executeDelete}
