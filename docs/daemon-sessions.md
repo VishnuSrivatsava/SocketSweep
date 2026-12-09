@@ -30,6 +30,17 @@ refused. Phones that report an empty, overlong or control-character
 `ro.serialno` skip this check rather than being refused. Quitting the app ends
 all sessions concurrently; each cleanup keeps its own time budget.
 
+Sessions belong to the app, not to its window. On macOS, if the window's page
+process crashes, the app reloads the page instead of leaving a blank window.
+When the window loads, for example after such a reload or a reload in a
+development build, it calls `adopt_sessions` and opens a tab for every phone
+that still has a session. Scans and exports the previous window started are
+cancelled first, because nothing can receive their results; a deletion still
+running finishes before its phone is handed over. A phone whose scan had
+finished shows that scan at once. Otherwise it rescans the folder its last scan
+asked for, or `/sdcard` if none was started. Adopting never reconnects or
+restarts a daemon, so each phone can then be used or disconnected as usual.
+
 Each connection creates `/data/local/tmp/socketsweep-<random-256-bit-id>/`
 exclusively with mode 0700. It pushes a private `daemon` executable (0700) and
 writes a distinct secret through stdin into `token` (0600). The daemon consumes

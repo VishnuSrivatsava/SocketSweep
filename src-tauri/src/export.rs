@@ -69,6 +69,13 @@ pub(crate) struct ActiveExport {
     pub socket: Option<TcpStream>,
 }
 
+impl ActiveExport {
+    pub(crate) fn cancel(&self) {
+        self.cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Some(socket) = &self.socket { let _ = socket.shutdown(std::net::Shutdown::Both); }
+    }
+}
+
 /// Removes only this operation's staging file on every path out of the
 /// transfer, including panics. A successful rename leaves nothing to remove.
 struct PartFile(PathBuf);

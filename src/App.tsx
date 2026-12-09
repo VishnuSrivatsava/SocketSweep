@@ -33,7 +33,7 @@ function App() {
             alert: lastError && activeSerial !== null ? `The last scan on ${lastError.device} did not finish` : null },
           ...workspaces.map(workspace => {
             const status = statuses[workspace.serial];
-            return { serial: workspace.serial, id: workspace.id, label: labels.get(workspace.serial) ?? workspace.model,
+            return { serial: workspace.serial, id: workspace.id, label: labels.get(workspace.serial) ?? "Android device",
               working: !status || status.phase !== "result" || status.busy, alert: null };
           }),
         ]}
@@ -61,7 +61,7 @@ function App() {
           <DeviceWorkspace
             key={workspace.id}
             spec={workspace}
-            label={labels.get(workspace.serial) ?? workspace.model}
+            label={labels.get(workspace.serial) ?? "Android device"}
             active={activeSerial === workspace.serial}
             pushToast={pushToast}
             addLog={addLog}

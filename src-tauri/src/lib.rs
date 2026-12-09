@@ -576,6 +576,9 @@ fn run_scan(
         .filter(|p| !p.is_empty())
         .unwrap_or_else(|| "/sdcard".into());
     let connection = active_connection(&serial)?;
+    if let Some(session) = sessions()?.get_mut(&serial) {
+        session.note_scan_root(&effective_root);
+    }
     let command = if connection.scan_directory_errors {
         "SCAN_DETAIL"
     } else {
@@ -706,6 +709,47 @@ fn data_directory_for_build(directory: std::path::PathBuf, debug_build: bool) ->
             directory.with_file_name(format!("{name}.dev"))
         }
         _ => directory,
+    }
+}
+
+/// A live session as a newly loaded window finds it.
+#[derive(serde::Serialize)]
+struct AdoptedSession {
+    serial: String,
+    read_only: bool,
+    /// The folder the latest scan asked for, if any scan was started.
+    scan_root: Option<String>,
+    /// The current scan's summary, as `run_scan` returned it.
+    scan: Option<String>,
+}
+
+/// Hands every live session to a newly loaded window, such as after a reload.
+/// Scans and exports the previous window started are cancelled first: nothing
+/// can receive their results. Each phone's operation lock is then taken, so a
+/// deletion still running finishes before its summary is read.
+#[tauri::command(async)]
+fn adopt_sessions() -> Result<Vec<AdoptedSession>, String> {
+    cancel_orphaned_transfers();
+    let serials: Vec<String> = sessions()?.keys().cloned().collect();
+    let mut adopted = Vec::with_capacity(serials.len());
+    for serial in serials {
+        lock_operation!(&serial);
+        let Some((read_only, scan_root)) = sessions()?.get(&serial)
+            .map(|session| (session.connection().read_only, session.scan_root().map(str::to_string)))
+        else { continue };
+        let scan = scan_stores()?.get(&serial).map(scan_store::Catalog::summary_json).transpose()?;
+        adopted.push(AdoptedSession { serial, read_only, scan_root, scan });
+    }
+    Ok(adopted)
+}
+
+/// Cancels every in-flight scan and export, of every phone.
+fn cancel_orphaned_transfers() {
+    if let Ok(active) = ACTIVE_SCANS.lock() {
+        active.values().for_each(ActiveScan::cancel);
+    }
+    if let Ok(active) = ACTIVE_EXPORTS.lock() {
+        active.values().for_each(export::ActiveExport::cancel);
     }
 }
 
@@ -954,10 +998,7 @@ fn cancel_export(export_id: String) -> Result<(), String> {
         .lock()
         .map_err(|_| "Export state is unavailable")?;
     if let Some(export) = active.get(&export_id) {
-        export.cancelled.store(true, Ordering::SeqCst);
-        if let Some(socket) = &export.socket {
-            let _ = socket.shutdown(Shutdown::Both);
-        }
+        export.cancel();
     }
     Ok(())
 }
@@ -977,14 +1018,23 @@ fn acknowledge_export_progress(export_id: String) -> Result<(), String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             if let Ok(adb) = get_bundled_binary(app.handle(), "adb") {
                 devices::start_server(adb);
             }
             Ok(())
-        })
+        });
+    // WebKit leaves a blank window when its page process crashes, while the
+    // phones' sessions keep running. Reload, so the new page adopts them.
+    #[cfg(target_os = "macos")]
+    let builder = builder.on_web_content_process_terminate(|webview| {
+        if let Err(error) = webview.reload() {
+            eprintln!("Cannot reload the window after its page crashed: {error}");
+        }
+    });
+    builder
         .invoke_handler(tauri::generate_handler![
             check_adb,
             list_devices,
@@ -995,6 +1045,7 @@ pub fn run() {
             acknowledge_scan_progress,
             ping_daemon,
             stop_daemon,
+            adopt_sessions,
             delete_item,
             export_file,
             cancel_export,
@@ -1012,15 +1063,7 @@ pub fn run() {
         .run(|_, event| {
             if matches!(event, tauri::RunEvent::Exit) {
                 device_watch::stop();
-                if let Ok(active) = ACTIVE_SCANS.lock() {
-                    active.values().for_each(ActiveScan::cancel);
-                }
-                if let Ok(active) = ACTIVE_EXPORTS.lock() {
-                    for export in active.values() {
-                        export.cancelled.store(true, Ordering::SeqCst);
-                        if let Some(socket) = &export.socket { let _ = socket.shutdown(Shutdown::Both); }
-                    }
-                }
+                cancel_orphaned_transfers();
                 clear_sessions();
             }
         });
