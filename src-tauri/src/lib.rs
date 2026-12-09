@@ -743,6 +743,7 @@ fn adopt_sessions() -> Result<Vec<AdoptedSession>, String> {
     Ok(adopted)
 }
 
+/// Cancels every in-flight scan and export, of every phone.
 fn cancel_orphaned_transfers() {
     if let Ok(active) = ACTIVE_SCANS.lock() {
         active.values().for_each(ActiveScan::cancel);
@@ -1017,14 +1018,23 @@ fn acknowledge_export_progress(export_id: String) -> Result<(), String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             if let Ok(adb) = get_bundled_binary(app.handle(), "adb") {
                 devices::start_server(adb);
             }
             Ok(())
-        })
+        });
+    // WebKit leaves a blank window when its page process crashes, while the
+    // phones' sessions keep running. Reload, so the new page adopts them.
+    #[cfg(target_os = "macos")]
+    let builder = builder.on_web_content_process_terminate(|webview| {
+        if let Err(error) = webview.reload() {
+            eprintln!("Cannot reload the window after its page crashed: {error}");
+        }
+    });
+    builder
         .invoke_handler(tauri::generate_handler![
             check_adb,
             list_devices,
@@ -1053,15 +1063,7 @@ pub fn run() {
         .run(|_, event| {
             if matches!(event, tauri::RunEvent::Exit) {
                 device_watch::stop();
-                if let Ok(active) = ACTIVE_SCANS.lock() {
-                    active.values().for_each(ActiveScan::cancel);
-                }
-                if let Ok(active) = ACTIVE_EXPORTS.lock() {
-                    for export in active.values() {
-                        export.cancelled.store(true, Ordering::SeqCst);
-                        if let Some(socket) = &export.socket { let _ = socket.shutdown(Shutdown::Both); }
-                    }
-                }
+                cancel_orphaned_transfers();
                 clear_sessions();
             }
         });
