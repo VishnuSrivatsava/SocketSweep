@@ -1576,15 +1576,19 @@ mod tests {
 
         let directory = temp_dir("bulk-names");
         std::fs::write(directory.join("photo.jpg"), b"existing").unwrap();
-        #[cfg(unix)]
-        std::os::unix::fs::symlink("missing", directory.join("photo (2).jpg")).unwrap();
+        std::fs::write(directory.join("photo (2).jpg"), b"existing").unwrap();
         let mut taken = std::collections::HashSet::new();
         let name = |taken: &mut _, name| {
             fresh_destination(&directory, name, taken).unwrap().file_name().unwrap().to_string_lossy().into_owned()
         };
-        #[cfg(unix)]
         assert_eq!(name(&mut taken, "photo.jpg"), "photo (3).jpg");
-        assert_eq!(name(&mut taken, "PHOTO.jpg"), if cfg!(unix) { "PHOTO (4).jpg" } else { "PHOTO (3).jpg" });
+        assert_eq!(name(&mut taken, "PHOTO.jpg"), "PHOTO (4).jpg");
+        // A dangling symlink counts as taken, exactly like a file.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("missing", directory.join("link.txt")).unwrap();
+            assert_eq!(name(&mut taken, "link.txt"), "link (2).txt");
+        }
         assert_eq!(name(&mut taken, "fresh.mp4"), "fresh.mp4");
         assert_eq!(name(&mut taken, "fresh.mp4"), "fresh (2).mp4");
         assert_eq!(name(&mut taken, ".nomedia"), ".nomedia");
