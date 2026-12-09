@@ -455,8 +455,18 @@ jobs:
           path: artifacts
           pattern: 'SocketSweep-*'
 
-      - name: Display downloaded files
-        run: find artifacts -type f | head -50
+      - name: Check out the checksum script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: source
+          sparse-checkout: tests/release_checksums.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      # Fails unless every installer is present exactly once, so SHA256SUMS
+      # always covers the full set attached below.
+      - name: Write SHA256SUMS over the release files
+        run: python3 source/tests/release_checksums.py artifacts "$GITHUB_REF_NAME" release
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
@@ -466,8 +476,4 @@ jobs:
           draft: true
           generate_release_notes: false
           fail_on_unmatched_files: true
-          files: |
-            artifacts/SocketSweep-Windows/**/*
-            artifacts/SocketSweep-Windows-arm64/**/*
-            artifacts/SocketSweep-Linux/**/*
-            artifacts/SocketSweep-macOS/**/*
+          files: release/*
