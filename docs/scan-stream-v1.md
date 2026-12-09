@@ -1,7 +1,10 @@
-# Scan stream v1
+# Scan stream v2
+
+Version 2 adds each entry's modification time (`mtime`); everything else is
+unchanged from version 1. The file keeps its v1 name so existing links work.
 
 `PING` retains authenticated protocol version 3 and advertises
-`scan_stream_version: 1`. The desktop bridge requires both. Each connection
+`scan_stream_version: 2`. The desktop bridge requires both. Each connection
 still begins with `AUTH <64-hex-character session secret>\n`. The new command
 is `SCAN_STREAM <absolute root>\n`; legacy `SCAN` remains available for
 reference tests and diagnostics. Keep the client's write side open until the
@@ -33,9 +36,9 @@ JSON. Length must be between 1 and 131,072 bytes. The envelope has exactly
 selected payload directly. A batch contains 1–128 entries.
 
 ```json
-{"type":"started","data":{"stream_version":1,"root":"/sdcard","read_only":false}}
-{"type":"entries","data":{"entries":[{"id":0,"parent":null,"name":"sdcard","kind":"directory","size":0,"counted":true}]}}
-{"type":"entries","data":{"entries":[{"id":1,"parent":0,"name":"photo.jpg","kind":"file","size":7,"counted":true}]}}
+{"type":"started","data":{"stream_version":2,"root":"/sdcard","read_only":false}}
+{"type":"entries","data":{"entries":[{"id":0,"parent":null,"name":"sdcard","kind":"directory","size":0,"mtime":1733700000,"counted":true}]}}
+{"type":"entries","data":{"entries":[{"id":1,"parent":0,"name":"photo.jpg","kind":"file","size":7,"mtime":1733712345,"counted":true}]}}
 ```
 
 IDs are contiguous from zero in stream order. A parent must already exist and
@@ -51,6 +54,14 @@ Directory and other record sizes are zero: the host derives directory sums.
 and root-mode deduplicated entries. Uncounted entries cannot have children or
 nonzero sizes. A zero-byte regular file still counts as a file. Excluded root
 mount aliases are omitted, and the terminal `skipped` counter reports them.
+
+`mtime` is the entry's modification time in whole seconds since the Unix
+epoch, taken from the `fstatat` (or root-mode `lstat`) the scan already makes,
+so it costs no extra system call. It is omitted when that stat failed. The host
+treats an omitted time, or one beyond what a JavaScript date can show
+(±8.64 × 10¹² seconds), as unknown rather than rejecting the scan. Each folder
+also gets the newest time of anything beneath it, which the file view shows,
+sorts by and filters on; deleting an entry recomputes it for the folders above.
 
 Successful completion is exactly one `done` frame, followed by socket EOF:
 

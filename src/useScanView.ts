@@ -2,15 +2,19 @@ import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState }
 import { getScanView } from "./scanIpc";
 import { viewKey, viewReducer } from "./scanView";
 import type { PageCursor, ScanScope } from "./scanView";
+import { DEFAULT_FILE_VIEW } from "./fileViewOptions";
+import type { FileViewOptions } from "./fileViewOptions";
 
-export function useScanView(scope: ScanScope, nodeId: number, enabled: boolean) {
+export function useScanView(scope: ScanScope, nodeId: number, enabled: boolean, options: FileViewOptions = DEFAULT_FILE_VIEW) {
   const { serial, generation, revision } = scope;
-  const base = viewKey(scope, nodeId, null);
+  const { sort, olderThanDays } = options;
+  // A new order or filter starts again from the first page.
+  const base = viewKey(scope, nodeId, null, options);
   const [position, setPosition] = useState<{ base: string; cursor: PageCursor | null }>({ base, cursor: null });
   // Reset synchronously on deletion/rescan/zoom, before the query effect runs.
   const cursor = position.base === base ? position.cursor : null;
   const { direction: cursorDirection, node_id: cursorNodeId } = cursor ?? {};
-  const key = viewKey(scope, nodeId, cursor);
+  const key = viewKey(scope, nodeId, cursor, options);
   const [state, dispatch] = useReducer(viewReducer, { request: 0, key: "" });
   const request = useRef(0);
   const pendingFocus = useRef<{
@@ -31,7 +35,7 @@ export function useScanView(scope: ScanScope, nodeId: number, enabled: boolean) 
     dispatch({ type: "start", request: id, key });
     const queryCursor = cursorDirection !== undefined && cursorNodeId !== undefined
       ? { direction: cursorDirection, node_id: cursorNodeId } : null;
-    void getScanView({ serial, generation, revision }, nodeId, queryCursor).then(page => {
+    void getScanView({ serial, generation, revision }, nodeId, queryCursor, { sort, olderThanDays }).then(page => {
       if (current) dispatch({ type: "success", request: id, page });
     }).catch(error => {
       if (current) dispatch({ type: "error", request: id, error: String(error) });
@@ -39,7 +43,7 @@ export function useScanView(scope: ScanScope, nodeId: number, enabled: boolean) 
     return () => { current = false; };
     // key includes scope, node and cursor; primitive dependencies keep requests
     // stable across equivalent scope/cursor objects while listing every input.
-  }, [key, enabled, retry, serial, generation, revision, nodeId, cursorDirection, cursorNodeId]);
+  }, [key, enabled, retry, serial, generation, revision, nodeId, cursorDirection, cursorNodeId, sort, olderThanDays]);
   const rememberFocus = useCallback((key: string, trigger?: HTMLButtonElement) => {
     cancelFocus();
     const container = trigger?.closest("section") ?? trigger?.closest('[role="tree"]')?.parentElement;
@@ -85,9 +89,9 @@ export function useScanView(scope: ScanScope, nodeId: number, enabled: boolean) 
     }
   });
   const go = useCallback((cursor: PageCursor | null, trigger?: HTMLButtonElement) => {
-    rememberFocus(viewKey({ serial, generation, revision }, nodeId, cursor), trigger);
+    rememberFocus(viewKey({ serial, generation, revision }, nodeId, cursor, { sort, olderThanDays }), trigger);
     setPosition({ base, cursor });
-  }, [base, serial, generation, revision, nodeId, rememberFocus]);
+  }, [base, serial, generation, revision, nodeId, rememberFocus, sort, olderThanDays]);
   const retryQuery = useCallback((trigger?: HTMLButtonElement) => {
     rememberFocus(key, trigger);
     setRetry(value => value + 1);

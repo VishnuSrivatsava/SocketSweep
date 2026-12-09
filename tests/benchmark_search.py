@@ -117,7 +117,7 @@ fn main() {{
         name = f"needle-{i:06}.log" if i % NEEDLE_EVERY == 0 else f"file-{i:06}.dat"
         entries.append({"id": i + DIRS + 1, "parent": i % DIRS + 1, "name": name, "kind": "file", "size": size, "counted": True})
     with stream.open("wb") as output:
-        frame(output, "started", {"stream_version": 1, "root": "/fixture", "read_only": False})
+        frame(output, "started", {"stream_version": 2, "root": "/fixture", "read_only": False})
         for offset in range(0, len(entries), 128):
             frame(output, "entries", {"entries": entries[offset:offset + 128]})
         frame(output, "done", {"total_files": FILES, "total_dirs": DIRS + 1, "total_size": total,

@@ -1,9 +1,10 @@
 //! One verified scan owns all records. UI IDs/cursors require its generation
 //! and revision; paths are reconstructed here from exact validated names.
-use crate::scan_stream::{Kind, Node, Response, NONE};
+use crate::scan_stream::{Kind, Node, Response, NONE, UNKNOWN_TIME};
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
+use std::borrow::Cow;
 use std::io::Write;
 use std::sync::Arc;
 use std::time::Instant;
@@ -170,6 +171,34 @@ pub struct Catalog {
     revision: u32,
     response: Response,
     children: ChildIndex,
+    /// Host clock, in seconds since the epoch, when this scan was indexed.
+    /// Age filters measure from here, so one snapshot pages consistently.
+    scanned_at: i64,
+}
+
+/// The file view's order. Size is the stored order; the others are built per
+/// page request from that folder's live children.
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum ViewSort {
+    #[default]
+    Size,
+    Name,
+    /// Newest first; entries with no known time come last.
+    Date,
+}
+
+/// The longest age filter accepted, in days (about 100 years).
+pub const MAX_AGE_FILTER_DAYS: u32 = 36_500;
+
+#[derive(Clone, Copy, Default, Deserialize, Debug)]
+#[serde(default, deny_unknown_fields)]
+pub struct ViewOptions {
+    pub sort: ViewSort,
+    /// Show only entries with nothing modified in this many days before the
+    /// scan. A folder counts by the newest time inside it; entries with no
+    /// known time never match.
+    pub older_than_days: Option<u32>,
 }
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -194,6 +223,9 @@ struct NodeSummary<'a> {
     counted: bool,
     child_count: usize,
     can_delete: bool,
+    /// Seconds since the epoch: a file's modification time, or the newest
+    /// time inside a folder. Null when the phone reported none.
+    modified: Option<i64>,
 }
 #[derive(Serialize)]
 struct UnreadableDirectories {
@@ -231,6 +263,8 @@ struct View<'a> {
     path: String,
     breadcrumbs: Vec<Breadcrumb<'a>>,
     children: Vec<NodeSummary<'a>>,
+    /// Children that pass the view's filter, across all pages.
+    matching: usize,
     previous_cursor: Option<Cursor>,
     next_cursor: Option<Cursor>,
     chart: Vec<Tile<'a>>,
@@ -301,6 +335,9 @@ impl Catalog {
             revision: 0,
             response,
             children,
+            scanned_at: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |elapsed| i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)),
         }
     }
     pub fn for_device(mut self, serial: String) -> Self {
@@ -396,6 +433,7 @@ impl Catalog {
             counted: node.counted,
             child_count: self.children.get(id).len(),
             can_delete: self.can_delete(id),
+            modified: (node.newest != UNKNOWN_TIME).then_some(node.newest),
         }
     }
     fn summary(&self) -> Summary<'_> {
@@ -423,6 +461,7 @@ impl Catalog {
         let node = &self.response.nodes[id as usize];
         (Reverse(node.size), node.name.clone(), id)
     }
+    #[cfg(test)]
     pub fn view_json(
         &self,
         generation: &str,
@@ -430,18 +469,73 @@ impl Catalog {
         id: u32,
         cursor: Option<Cursor>,
     ) -> Result<String, String> {
+        self.view_json_with(generation, revision, id, cursor, ViewOptions::default())
+    }
+
+    /// A folder's live children in the view's order, after its age filter.
+    /// The default view borrows the stored size order without copying.
+    fn ordered_children(&self, id: u32, options: ViewOptions) -> Result<Cow<'_, [u32]>, String> {
+        let all = self.children.get(id);
+        if options.sort == ViewSort::Size && options.older_than_days.is_none() {
+            return Ok(Cow::Borrowed(all));
+        }
+        let nodes = &self.response.nodes;
+        let cutoff = match options.older_than_days {
+            Some(days) if days == 0 || days > MAX_AGE_FILTER_DAYS => {
+                return Err(format!("Choose an age between 1 and {MAX_AGE_FILTER_DAYS} days."));
+            }
+            Some(days) => Some(self.scanned_at.saturating_sub(i64::from(days) * 86_400)),
+            None => None,
+        };
+        let mut list: Vec<u32> = all
+            .iter()
+            .copied()
+            .filter(|&child| {
+                cutoff.is_none_or(|cutoff| {
+                    let newest = nodes[child as usize].newest;
+                    newest != UNKNOWN_TIME && newest <= cutoff
+                })
+            })
+            .collect();
+        match options.sort {
+            ViewSort::Size => {}
+            ViewSort::Name => list.sort_by_cached_key(|&child| {
+                let name = &nodes[child as usize].name;
+                (name.to_lowercase(), name.clone(), child)
+            }),
+            ViewSort::Date => list.sort_by(|&a, &b| {
+                nodes[b as usize]
+                    .newest
+                    .cmp(&nodes[a as usize].newest)
+                    .then_with(|| order(nodes, a).cmp(&order(nodes, b)))
+            }),
+        }
+        Ok(Cow::Owned(list))
+    }
+
+    pub fn view_json_with(
+        &self,
+        generation: &str,
+        revision: u32,
+        id: u32,
+        cursor: Option<Cursor>,
+        options: ViewOptions,
+    ) -> Result<String, String> {
         self.scope(generation, revision)?;
         self.node(id)?;
-        let children = self.children.get(id);
+        let all = self.children.get(id);
+        let ordered = self.ordered_children(id, options)?;
+        let children: &[u32] = &ordered;
         let (start, end) = if let Some(cursor) = cursor {
             let child = self.node(cursor.node_id)?;
             if child.parent != id {
                 return Err("Invalid directory cursor".into());
             }
-            let index = self
-                .children
-                .position(&self.response.nodes, id, cursor.node_id)
-                .ok_or("Invalid directory cursor")?;
+            let index = match ordered {
+                Cow::Borrowed(_) => self.children.position(&self.response.nodes, id, cursor.node_id),
+                Cow::Owned(ref list) => list.iter().position(|&child| child == cursor.node_id),
+            }
+            .ok_or("Invalid directory cursor")?;
             match cursor.direction {
                 Direction::Next => (index + 1, (index + 1 + PAGE_SIZE).min(children.len())),
                 Direction::Previous => (index.saturating_sub(PAGE_SIZE), index),
@@ -476,7 +570,8 @@ impl Catalog {
             current = node.parent;
         }
         breadcrumbs.reverse();
-        let mut chart: Vec<_> = children
+        // The chart always shows the largest children, whatever the list order.
+        let mut chart: Vec<_> = all
             .iter()
             .take(CHART_SIZE)
             .map(|&child| (child, &self.response.nodes[child as usize]))
@@ -490,7 +585,7 @@ impl Catalog {
         let remainder =
             self.response.nodes[id as usize].size - chart.iter().map(|tile| tile.size).sum::<u64>();
         // File views have no children; their bytes must not become an Other tile.
-        if remainder > 0 && !children.is_empty() {
+        if remainder > 0 && !all.is_empty() {
             chart.push(Tile {
                 node_id: None,
                 name: "Other",
@@ -504,6 +599,7 @@ impl Catalog {
             path: self.path(id),
             breadcrumbs,
             children: page.iter().map(|&child| self.summary_node(child)).collect(),
+            matching: children.len(),
             previous_cursor,
             next_cursor,
             chart,
@@ -927,6 +1023,7 @@ impl Catalog {
             return Err("Scan deletion index is inconsistent".into());
         }
         self.response.nodes[plan.node_id as usize].deleted = true;
+        let removed_newest = self.response.nodes[plan.node_id as usize].newest;
         let mut ancestor = parent;
         while ancestor != NONE {
             let parent = self.response.nodes[ancestor as usize].parent;
@@ -947,14 +1044,26 @@ impl Catalog {
                 .directories
                 .checked_sub(dirs)
                 .ok_or("Invalid scan directory count after deletion")?;
+            // Only an ancestor whose newest time came from the removed
+            // subtree can change; rebuild it from what is left.
+            if removed_newest != UNKNOWN_TIME && self.response.nodes[ancestor as usize].newest == removed_newest {
+                let nodes = &self.response.nodes;
+                let newest = self
+                    .children
+                    .get(ancestor)
+                    .iter()
+                    .map(|&child| nodes[child as usize].newest)
+                    .fold(nodes[ancestor as usize].mtime, i64::max);
+                self.response.nodes[ancestor as usize].newest = newest;
+            }
             if parent != NONE && !self.children.insert(&self.response.nodes, parent, ancestor) {
                 return Err("Scan deletion index is inconsistent".into());
             }
             ancestor = parent;
         }
         self.response.total_size = self.response.nodes[0].size;
-        self.response.total_files = self.response.nodes[0].files;
-        self.response.total_dirs = self.response.nodes[0].directories;
+        self.response.total_files = self.response.nodes[0].files.into();
+        self.response.total_dirs = self.response.nodes[0].directories.into();
         self.revision += 1;
         #[derive(Serialize)]
         struct Deleted<'a> {
@@ -971,7 +1080,7 @@ impl Catalog {
         json(&Deleted {
             summary: self.summary(),
             message,
-            removed: Removed { size, files, dirs },
+            removed: Removed { size, files: files.into(), dirs: dirs.into() },
         })
     }
 }
@@ -1047,7 +1156,7 @@ mod tests {
     fn fixture(entries: &[Value], read_only: bool) -> Response {
         let mut bytes = frame(
             "started",
-            json!({"stream_version":1,"root":"/fixture","read_only":read_only}),
+            json!({"stream_version":2,"root":"/fixture","read_only":read_only}),
         );
         for batch in entries.chunks(128) {
             bytes.extend(frame("entries", json!({"entries":batch})));
@@ -1731,13 +1840,13 @@ mod tests {
         let publish = |generation: &str| crate::scan_stores().unwrap().insert("phone".into(),
             Catalog::new(fixture(&wide(2), false), generation.into()).for_device("phone".into()));
         publish("generation-a");
-        assert!(crate::get_scan_view("phone".into(), "generation-a".into(), 0, 0, None).is_ok());
+        assert!(crate::get_scan_view("phone".into(), "generation-a".into(), 0, 0, None, None).is_ok());
         assert!(crate::get_scan_node("phone".into(), "generation-a".into(), 0, 1).is_ok());
         crate::invalidate_scan("phone").unwrap();
-        assert!(crate::get_scan_view("phone".into(), "generation-a".into(), 0, 0, None).is_err());
+        assert!(crate::get_scan_view("phone".into(), "generation-a".into(), 0, 0, None, None).is_err());
         assert!(crate::get_scan_node("phone".into(), "generation-a".into(), 0, 1).is_err());
         publish("generation-b");
-        assert!(crate::get_scan_view("phone".into(), "generation-a".into(), 0, 0, None).is_err());
+        assert!(crate::get_scan_view("phone".into(), "generation-a".into(), 0, 0, None, None).is_err());
         assert!(crate::get_scan_node("phone".into(), "generation-a".into(), 0, 1).is_err());
         assert!(crate::with_catalog("phone", |catalog| catalog.prepare_delete("generation-a", 0, 1)).is_err());
     }
@@ -1754,7 +1863,7 @@ mod tests {
         assert!(comparison("phone-a", "generation-a").is_ok());
         assert!(comparison("phone-b", "generation-b").is_ok());
         // A scope never crosses phones, even with a valid generation from another.
-        assert!(crate::get_scan_view("phone-a".into(), "generation-b".into(), 0, 0, None).is_err());
+        assert!(crate::get_scan_view("phone-a".into(), "generation-b".into(), 0, 0, None, None).is_err());
         assert!(crate::get_scan_node("phone-b".into(), "generation-a".into(), 0, 1).is_err());
         assert!(crate::with_catalog("phone-b", |catalog| catalog.prepare_delete("generation-a", 0, 1)).is_err());
         assert!(crate::with_catalog("phone-b", |catalog| catalog.prepare_export("generation-a", 0, 1)).is_err());
@@ -1769,7 +1878,7 @@ mod tests {
         crate::invalidate_scan("phone-a").unwrap();
         assert!(comparison("phone-a", "generation-a").is_err());
         assert!(comparison("phone-b", "generation-b").is_ok());
-        assert!(crate::get_scan_view("phone-b".into(), "generation-b".into(), 0, 0, None).is_ok());
+        assert!(crate::get_scan_view("phone-b".into(), "generation-b".into(), 0, 0, None, None).is_ok());
     }
     #[test]
     fn a_reloaded_window_adopts_each_session_and_cancels_orphaned_work() {
@@ -1805,7 +1914,7 @@ mod tests {
         assert!(adopted[1]["scan"].is_null() && adopted[1]["scan_root"].is_null());
         // Adopting changes nothing: both sessions and A's scan stay usable.
         assert_eq!(crate::sessions().unwrap().len(), 2);
-        assert!(crate::get_scan_view("phone-a".into(), "generation-a".into(), 0, 0, None).is_ok());
+        assert!(crate::get_scan_view("phone-a".into(), "generation-a".into(), 0, 0, None, None).is_ok());
     }
     #[test]
     fn a_failed_delete_discards_only_that_phones_scan() {
@@ -1818,14 +1927,14 @@ mod tests {
         }
         let plan = crate::with_catalog("phone-a", |catalog| catalog.prepare_delete("generation", 0, 1)).unwrap();
         assert!(crate::finish_delete("phone-a", &plan, Err("Phone disconnected".into())).is_err());
-        assert!(crate::get_scan_view("phone-a".into(), "generation".into(), 0, 0, None).is_err());
+        assert!(crate::get_scan_view("phone-a".into(), "generation".into(), 0, 0, None, None).is_err());
         assert!(crate::get_scan_comparison("phone-a".into(), "generation".into(), 0).is_err());
-        assert!(crate::get_scan_view("phone-b".into(), "generation".into(), 0, 0, None).is_ok());
+        assert!(crate::get_scan_view("phone-b".into(), "generation".into(), 0, 0, None, None).is_ok());
         assert!(crate::get_scan_comparison("phone-b".into(), "generation".into(), 0).is_ok());
         // A successful delete on B commits to B only.
         let plan = crate::with_catalog("phone-b", |catalog| catalog.prepare_delete("generation", 0, 1)).unwrap();
         crate::finish_delete("phone-b", &plan, Ok(r#"{"status":"ok","message":"deleted"}"#.into())).unwrap();
-        assert!(crate::get_scan_view("phone-b".into(), "generation".into(), 1, 0, None).is_ok());
+        assert!(crate::get_scan_view("phone-b".into(), "generation".into(), 1, 0, None, None).is_ok());
     }
     /// A daemon that answers each DELETE with the next reply and records the
     /// paths it was asked to delete.
@@ -1878,14 +1987,14 @@ mod tests {
         let error = crate::delete_items("phone".into(), "generation".into(), 0, vec![1, 2, 3]).unwrap_err();
         assert!(error.starts_with("Deleted 1 of 3 items, then stopped: Permission denied"), "{error}");
         assert_eq!(paths.try_iter().count(), 2, "kept deleting after a failure");
-        assert!(crate::get_scan_view("phone".into(), "generation".into(), 1, 0, None).is_err());
+        assert!(crate::get_scan_view("phone".into(), "generation".into(), 1, 0, None, None).is_err());
 
         // A bad selection deletes nothing and keeps the scan.
         let paths = install(vec![ok]);
         assert!(crate::delete_items("phone".into(), "generation".into(), 0, vec![1, 1]).is_err());
         assert!(crate::delete_items("phone".into(), "generation".into(), 0, vec![]).is_err());
         assert!(crate::delete_items("phone".into(), "generation".into(), 0, vec![1; crate::MAX_BULK_DELETE + 1]).is_err());
-        assert!(crate::get_scan_view("phone".into(), "generation".into(), 0, 0, None).is_ok());
+        assert!(crate::get_scan_view("phone".into(), "generation".into(), 0, 0, None, None).is_ok());
         assert_eq!(paths.try_iter().count(), 0, "a rejected selection reached the phone");
     }
 
@@ -2275,12 +2384,12 @@ mod tests {
         assert!(crate::stop_session("phone-a").is_err());
         assert!(crate::scan_stores().unwrap().is_empty());
         assert!(crate::active_connection("phone-a").is_err());
-        assert!(crate::get_scan_view("phone-a".into(), "generation-a".into(), 0, 0, None).is_err());
+        assert!(crate::get_scan_view("phone-a".into(), "generation-a".into(), 0, 0, None, None).is_err());
         assert!(crate::active_connection("phone-b").is_ok());
         // Stopping one phone never discards another phone's scan.
         catalog("phone-b");
         assert_eq!(crate::stop_session("phone-a").unwrap_err(), "No active daemon session");
-        assert!(crate::get_scan_view("phone-b".into(), "generation-a".into(), 0, 0, None).is_ok());
+        assert!(crate::get_scan_view("phone-b".into(), "generation-a".into(), 0, 0, None, None).is_ok());
         assert!(crate::stop_session("phone-b").is_err());
         assert!(crate::scan_stores().unwrap().is_empty());
         assert!(crate::sessions().unwrap().is_empty());
@@ -2518,5 +2627,179 @@ mod tests {
         assert_eq!(results(&store, 1, "song"), json!([]));
         assert_eq!(results(&store, 1, "readme"), json!([3]));
         assert!(store.as_ref().unwrap().search_json("generation-a", 0, "song", 0, None).is_err());
+    }
+
+
+    // ── modification times, sorting and age filters (#270) ────────────────
+    fn timed(mut value: Value, mtime: i64) -> Value {
+        value["mtime"] = mtime.into();
+        value
+    }
+    fn modified_by_name(view: &Value) -> BTreeMap<String, Value> {
+        view["children"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|child| (child["name"].as_str().unwrap().to_string(), child["modified"].clone()))
+            .collect()
+    }
+
+    #[test]
+    fn folders_show_their_newest_time_and_deletes_recompute_it() {
+        let entries = vec![
+            timed(root(), 100),
+            timed(entry(1, Some(0), "old", "directory", 0, true), 50),
+            timed(entry(2, Some(1), "a.txt", "file", 5, true), 10),
+            timed(entry(3, Some(1), "b.txt", "file", 1, true), 900),
+            timed(entry(4, Some(0), "new.txt", "file", 3, true), 500),
+            entry(5, Some(0), "unknown.bin", "file", 2, true),
+            // Beyond what a JavaScript date can hold: kept as unknown.
+            timed(entry(6, Some(0), "far.bin", "file", 4, true), 9_000_000_000_000),
+            timed(entry(7, Some(0), "empty", "directory", 0, true), 70),
+        ];
+        let store = Catalog::new(fixture(&entries, false), "generation-a".into());
+        let root_view = view(&store, 0);
+        assert_eq!(root_view["node"]["modified"], 900);
+        let modified = modified_by_name(&root_view);
+        assert_eq!(modified["old"], 900);
+        assert_eq!(modified["new.txt"], 500);
+        assert_eq!(modified["unknown.bin"], Value::Null);
+        assert_eq!(modified["far.bin"], Value::Null);
+        assert_eq!(modified["empty"], 70);
+        assert_eq!(modified_by_name(&view(&store, 1))["a.txt"], 10);
+
+        // Removing the newest file falls back to what is left, up the tree.
+        let plan = store.prepare_delete("generation-a", 0, 3).unwrap();
+        let mut store = Some(store);
+        finish_delete(&mut store, &plan, success()).unwrap();
+        let store = store.unwrap();
+        let root_view = value(store.view_json("generation-a", 1, 0, None));
+        assert_eq!(root_view["node"]["modified"], 500);
+        assert_eq!(modified_by_name(&root_view)["old"], 50, "the folder's own time remains");
+
+        // Removing something older changes nothing above it.
+        let plan = store.prepare_delete("generation-a", 1, 2).unwrap();
+        let mut store = Some(store);
+        finish_delete(&mut store, &plan, success()).unwrap();
+        let store = store.unwrap();
+        let root_view = value(store.view_json("generation-a", 2, 0, None));
+        assert_eq!(root_view["node"]["modified"], 500);
+        assert_eq!(modified_by_name(&root_view)["old"], 50);
+    }
+
+    fn names(view: &Value) -> Vec<String> {
+        view["children"].as_array().unwrap().iter().map(|child| child["name"].as_str().unwrap().to_string()).collect()
+    }
+
+    #[test]
+    fn the_file_view_sorts_by_size_name_or_date_and_filters_by_age() {
+        const DAY: i64 = 86_400;
+        let now = 1_000 * DAY;
+        let entries = vec![
+            timed(root(), now),
+            timed(entry(1, Some(0), "beta.txt", "file", 50, true), now - 10 * DAY),
+            timed(entry(2, Some(0), "Alpha.txt", "file", 10, true), now - 400 * DAY),
+            timed(entry(3, Some(0), "camera", "directory", 0, true), now - 900 * DAY),
+            timed(entry(4, Some(3), "recent.jpg", "file", 30, true), now - DAY),
+            timed(entry(5, Some(3), "ancient.jpg", "file", 5, true), now - 800 * DAY),
+            timed(entry(6, Some(0), "delta.bin", "file", 20, true), now - 400 * DAY),
+            entry(7, Some(0), "mystery", "file", 1, true),
+        ];
+        let mut store = Catalog::new(fixture(&entries, false), "generation-a".into());
+        store.scanned_at = now;
+        let page = |sort, older_than_days| {
+            value(store.view_json_with("generation-a", 0, 0, None, ViewOptions { sort, older_than_days }))
+        };
+        assert_eq!(names(&page(ViewSort::Size, None)), ["beta.txt", "camera", "delta.bin", "Alpha.txt", "mystery"]);
+        assert_eq!(names(&page(ViewSort::Name, None)), ["Alpha.txt", "beta.txt", "camera", "delta.bin", "mystery"]);
+        // Newest first by the newest time inside; equal times fall back to
+        // size; unknown times come last.
+        assert_eq!(names(&page(ViewSort::Date, None)), ["camera", "beta.txt", "delta.bin", "Alpha.txt", "mystery"]);
+
+        // A folder with anything recent inside is not old, whatever its own
+        // time; entries with no known time never match an age filter.
+        let old = page(ViewSort::Date, Some(365));
+        assert_eq!(names(&old), ["delta.bin", "Alpha.txt"]);
+        assert_eq!(old["matching"], 2);
+        assert_eq!(old["node"]["child_count"], 5);
+        assert_eq!(names(&page(ViewSort::Size, Some(5))), ["beta.txt", "delta.bin", "Alpha.txt"]);
+        assert_eq!(names(&page(ViewSort::Name, Some(5000))), Vec::<String>::new());
+        assert_eq!(page(ViewSort::Size, None)["matching"], 5);
+        // The chart keeps showing the largest children whatever the order.
+        assert_eq!(page(ViewSort::Name, Some(365))["chart"][0]["name"], "beta.txt");
+        for days in [0, MAX_AGE_FILTER_DAYS + 1] {
+            let options = ViewOptions { sort: ViewSort::Size, older_than_days: Some(days) };
+            assert!(store.view_json_with("generation-a", 0, 0, None, options).is_err());
+        }
+        let options: ViewOptions = serde_json::from_value(json!({"sort":"date"})).unwrap();
+        assert_eq!(options.sort, ViewSort::Date);
+        assert!(serde_json::from_value::<ViewOptions>(json!({"sort":"color"})).is_err());
+        assert!(serde_json::from_value::<ViewOptions>(json!({"sort":"size","extra":1})).is_err());
+    }
+
+    #[test]
+    fn sorted_and_filtered_pages_reach_every_match_in_both_directions() {
+        let count = PAGE_SIZE * 2 + 17;
+        let mut entries = vec![timed(root(), 10_000)];
+        for id in 1..=count {
+            // Repeating times and sizes exercise the tie-breakers.
+            entries.push(timed(
+                entry(id, Some(0), &format!("Item-{:04}", (id * 37) % count), "file", (id % 5) as u64, true),
+                (id % 9) as i64 * 100,
+            ));
+        }
+        let mut store = Catalog::new(fixture(&entries, false), "generation-a".into());
+        store.scanned_at = 400 + 3 * 86_400;
+        for options in [
+            ViewOptions { sort: ViewSort::Name, older_than_days: None },
+            ViewOptions { sort: ViewSort::Date, older_than_days: None },
+            ViewOptions { sort: ViewSort::Date, older_than_days: Some(3) },
+            ViewOptions { sort: ViewSort::Size, older_than_days: Some(3) },
+        ] {
+            let mut forward = Vec::new();
+            let mut cursor = None;
+            let last = loop {
+                let page = value(store.view_json_with("generation-a", 0, 0, cursor, options));
+                forward.extend(page["children"].as_array().unwrap().iter().map(|child| child["id"].as_u64().unwrap()));
+                if page["next_cursor"].is_null() {
+                    break page;
+                }
+                cursor = Some(serde_json::from_value(page["next_cursor"].clone()).unwrap());
+            };
+            let expected = last["matching"].as_u64().unwrap() as usize;
+            assert_eq!(forward.len(), expected, "{options:?}");
+            assert_eq!(forward.iter().collect::<std::collections::BTreeSet<_>>().len(), expected);
+            let mut backward = Vec::new();
+            let mut page = last;
+            loop {
+                let ids: Vec<u64> = page["children"].as_array().unwrap().iter().map(|child| child["id"].as_u64().unwrap()).collect();
+                backward.splice(0..0, ids);
+                if page["previous_cursor"].is_null() {
+                    break;
+                }
+                let cursor = serde_json::from_value(page["previous_cursor"].clone()).unwrap();
+                page = value(store.view_json_with("generation-a", 0, 0, Some(cursor), options));
+            }
+            assert_eq!(backward, forward, "{options:?}");
+            let nodes = &store.response.nodes;
+            for pair in forward.windows(2) {
+                let (a, b) = (&nodes[pair[0] as usize], &nodes[pair[1] as usize]);
+                match options.sort {
+                    ViewSort::Name => assert!(a.name.to_lowercase() <= b.name.to_lowercase()),
+                    ViewSort::Date => assert!(a.newest >= b.newest),
+                    ViewSort::Size => assert!(a.size >= b.size),
+                }
+            }
+            if let Some(days) = options.older_than_days {
+                let cutoff = store.scanned_at - i64::from(days) * 86_400;
+                assert!(forward.iter().all(|&id| nodes[id as usize].newest <= cutoff));
+                assert!(expected < count, "the filter removed nothing");
+            }
+        }
+        // A cursor for an entry the filter hides is refused, not reinterpreted.
+        let hidden = (1..=count as u32).find(|&id| store.response.nodes[id as usize].newest > 400).unwrap();
+        let options = ViewOptions { sort: ViewSort::Size, older_than_days: Some(3) };
+        let cursor = Cursor { direction: Direction::Next, node_id: hidden };
+        assert!(store.view_json_with("generation-a", 0, 0, Some(cursor), options).is_err());
     }
 }

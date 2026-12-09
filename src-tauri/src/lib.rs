@@ -343,7 +343,7 @@ struct DaemonStatus {
 
 fn require_handshake(response: &str, root_mode: bool) -> Result<DaemonStatus, String> {
     let parsed = require_ok(response)?;
-    if parsed.protocol_version != Some(4) || parsed.scan_stream_version != Some(1) || parsed.uid.is_none() || parsed.read_only.is_none() {
+    if parsed.protocol_version != Some(4) || parsed.scan_stream_version != Some(2) || parsed.uid.is_none() || parsed.read_only.is_none() {
         return Err("Bundled daemon is outdated. Rebuild it before connecting.".into());
     }
     if (root_mode && parsed.uid != Some(0)) || (parsed.uid == Some(0) && parsed.read_only != Some(true)) {
@@ -813,8 +813,11 @@ fn get_scan_view(
     revision: u32,
     node_id: u32,
     cursor: Option<scan_store::Cursor>,
+    options: Option<scan_store::ViewOptions>,
 ) -> Result<String, String> {
-    with_catalog(&serial, |catalog| catalog.view_json(&generation, revision, node_id, cursor))
+    with_catalog(&serial, |catalog| {
+        catalog.view_json_with(&generation, revision, node_id, cursor, options.unwrap_or_default())
+    })
 }
 
 #[tauri::command(async)]
@@ -1297,7 +1300,7 @@ mod tests {
 
     #[test]
     fn root_handshake_rejects_wrong_uid_writable_daemon_and_old_protocol() {
-        let response = |version, uid, read_only| format!("{{\"status\":\"ok\",\"protocol_version\":{version},\"scan_stream_version\":1,\"uid\":{uid},\"read_only\":{read_only}}}");
+        let response = |version, uid, read_only| format!("{{\"status\":\"ok\",\"protocol_version\":{version},\"scan_stream_version\":2,\"uid\":{uid},\"read_only\":{read_only}}}");
         assert!(require_handshake(&response(4, 0, true), true).is_ok());
         assert!(require_handshake(&response(4, 2000, false), false).is_ok());
         assert!(require_handshake(&response(4, 0, true), false).is_ok());

@@ -103,9 +103,9 @@ fn generated_trees_decode_across_batches_and_short_reads() {
         assert_eq!(response.read_only, read_only, "seed {seed}");
         assert_eq!(response.nodes.len(), entries.len(), "seed {seed}");
         assert_eq!(response.nodes[0].size, response.total_size, "seed {seed}");
-        assert_eq!(response.nodes[0].files, response.total_files, "seed {seed}");
+        assert_eq!(u64::from(response.nodes[0].files), response.total_files, "seed {seed}");
         assert_eq!(
-            response.nodes[0].directories, response.total_dirs,
+            u64::from(response.nodes[0].directories), response.total_dirs,
             "seed {seed}"
         );
         for (id, (node, entry)) in response.nodes.iter().zip(entries).enumerate() {

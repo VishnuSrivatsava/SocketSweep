@@ -6,6 +6,8 @@ import { viewKey } from "./scanView";
 import type { ScanNode, ScanResponse } from "./scanView";
 import { useScanView } from "./useScanView";
 import { IconNuke } from "./Icons";
+import { DEFAULT_FILE_VIEW, formatModified, isFiltered } from "./fileViewOptions";
+import type { FileViewOptions } from "./fileViewOptions";
 
 function IconFolder({ className = "" }: { className?: string }) {
   return (
@@ -84,6 +86,8 @@ interface TreeProps {
   toggle: (nodeId: number) => void;
   busy: boolean;
   rootView?: DirectoryView;
+  /** Sort order and age filter for every folder listing in this tree. */
+  options?: FileViewOptions;
 }
 
 interface NodeRow {
@@ -105,20 +109,21 @@ type TreeRow = NodeRow | DetailRow;
 
 // Only directories own query hooks. File rows are lightweight records until
 // they enter the viewport; scrolling never tears down a directory request.
-function DirectoryQuery({ node, scope, expanded, register, rootView }: {
+function DirectoryQuery({ node, scope, expanded, register, rootView, options }: {
   node: ScanNode;
   scope: ScanResponse;
   expanded: Set<number>;
   register: RegisterView;
   rootView?: DirectoryView;
+  options: FileViewOptions;
 }) {
   const open = expanded.has(node.id);
-  const query = useScanView(scope, node.id, !rootView && open && node.child_count > 0);
+  const query = useScanView(scope, node.id, !rootView && open && node.child_count > 0, options);
   const { page, error, go, retry, request } = rootView ?? query;
-  const key = viewKey(scope, node.id, null);
+  const key = viewKey(scope, node.id, null, options);
   useLayoutEffect(() => register(key, { page, error, go, retry, request }), [register, key, page, error, go, retry, request]);
   return open ? page?.children.filter(child => child.type === "directory").map(child =>
-    <DirectoryQuery key={child.id} node={child} scope={scope} expanded={expanded} register={register} />) : null;
+    <DirectoryQuery key={child.id} node={child} scope={scope} expanded={expanded} register={register} options={options} />) : null;
 }
 
 function FileRow({ row, open, busy, active, onNuke, onExport, onZoom, toggle }: {
@@ -147,6 +152,8 @@ function FileRow({ row, open, busy, active, onNuke, onExport, onZoom, toggle }: 
       : <span className="flex items-center gap-2 min-w-0 flex-1 text-left">{label}</span>}
     {isDir && <button disabled={busy} tabIndex={active ? 0 : -1} onClick={() => onZoom(node.id)}
       className="opacity-0 group-hover:opacity-100 focus:opacity-100 mr-2 px-2 py-1 rounded text-[10px] uppercase font-bold bg-accent-500/10 text-accent-400 border border-accent-500/20">Zoom</button>}
+    <span className="hidden sm:inline w-24 text-right text-xs text-zinc-500 flex-shrink-0"
+      title={isDir ? "Newest change inside this folder" : "Last modified"}>{formatModified(node.modified)}</span>
     <SizeBar ratio={parentSize > 0 ? node.size / parentSize : 0} />
     <span className="w-20 text-right text-xs font-mono text-zinc-500 flex-shrink-0">{formatBytes(node.size)}</span>
     {!isDir && depth > 0 && <button disabled={busy} tabIndex={active ? 0 : -1} onClick={() => onExport(node.id, node.name, node.size)}
@@ -162,7 +169,7 @@ function FileRow({ row, open, busy, active, onNuke, onExport, onZoom, toggle }: 
   </div>;
 }
 
-export function FileTreeNode({ node, scope, parentSize, depth, onNuke, onExport, onZoom, expanded, toggle, busy, rootView }: TreeProps) {
+export function FileTreeNode({ node, scope, parentSize, depth, onNuke, onExport, onZoom, expanded, toggle, busy, rootView, options = DEFAULT_FILE_VIEW }: TreeProps) {
   const [views, setViews] = useState(() => new Map<string, DirectoryView>());
   const register = useCallback<RegisterView>((key, view) => {
     setViews(previous => new Map(previous).set(key, view));
@@ -176,7 +183,7 @@ export function FileTreeNode({ node, scope, parentSize, depth, onNuke, onExport,
   const rows = useMemo(() => {
     const result: TreeRow[] = [];
     const visit = (current: ScanNode, level: number, size: number) => {
-      const key = viewKey(scope, current.id, null);
+      const key = viewKey(scope, current.id, null, options);
       const view = current.id === node.id && rootView ? rootView : views.get(key);
       const open = expanded.has(current.id);
       const loading = open && current.child_count > 0 && !view?.page && !view?.error;
@@ -185,13 +192,13 @@ export function FileTreeNode({ node, scope, parentSize, depth, onNuke, onExport,
       if (view?.page) {
         for (const child of view.page.children) visit(child, level + 1, current.size);
       }
-      if (loading || view?.error || view?.page?.previous_cursor || view?.page?.next_cursor) {
+      if (loading || view?.error || view?.page?.previous_cursor || view?.page?.next_cursor || view?.page?.matching === 0) {
         result.push({ kind: "detail", key: `detail-${key}`, node: current, depth: level, view });
       }
     };
     visit(node, depth, parentSize);
     return result;
-  }, [node, scope, parentSize, depth, expanded, views, rootView]);
+  }, [node, scope, parentSize, depth, expanded, views, rootView, options]);
   const nodeRows = useMemo(() => rows.filter((row): row is NodeRow => row.kind === "node"), [rows]);
   const [activeId, setActiveId] = useState(node.id);
   const [focusedKey, setFocusedKey] = useState<string | null>(null);
@@ -244,7 +251,7 @@ export function FileTreeNode({ node, scope, parentSize, depth, onNuke, onExport,
   };
   const items = virtual ? virtualizer.getVirtualItems() : rows.map((row, index) => ({ key: row.key, index, start: 0 }));
   return <>
-    <DirectoryQuery node={node} scope={scope} expanded={expanded} register={register} rootView={rootView} />
+    <DirectoryQuery node={node} scope={scope} expanded={expanded} register={register} rootView={rootView} options={options} />
     <p id={hintId} className="sr-only">Use arrow keys to move between entries, expand or collapse folders. Home and End move to the first and last entry. Tab reaches actions for the focused entry.</p>
     <div ref={setTree} role="tree" aria-label="Scanned files" aria-describedby={hintId} data-logical-rows={nodeRows.length}
       className="relative" style={virtual ? { height: virtualizer.getTotalSize() } : undefined}>
@@ -257,7 +264,8 @@ export function FileTreeNode({ node, scope, parentSize, depth, onNuke, onExport,
           data-tree-node={row.kind === "node" ? row.node.id : undefined}
           role={row.kind === "node" ? "treeitem" : undefined}
           aria-level={row.kind === "node" ? row.depth + 1 : undefined}
-          aria-label={row.kind === "node" ? `${row.node.name} · ${formatBytes(row.node.size)}` : undefined}
+          aria-label={row.kind === "node" ? `${row.node.name} · ${formatBytes(row.node.size)}${typeof row.node.modified === "number"
+            ? ` · ${row.node.type === "directory" ? "newest change" : "modified"} ${formatModified(row.node.modified)}` : ""}` : undefined}
           aria-expanded={row.kind === "node" && row.node.type === "directory" ? expanded.has(row.node.id) : undefined}
           tabIndex={row.kind === "node" ? row.node.id === active ? 0 : -1 : undefined}
           className="focus-visible:outline-2 focus-visible:outline-accent-400 rounded-md"
@@ -296,10 +304,13 @@ export function FileTreeNode({ node, scope, parentSize, depth, onNuke, onExport,
           {row.kind === "node" ? <FileRow row={row} open={expanded.has(row.node.id)} busy={busy} active={row.node.id === active}
             onNuke={onNuke} onExport={onExport} onZoom={onZoom} toggle={toggle} />
             : row.view?.error ? <QueryError error={row.view.error} retry={row.view.retry} />
+            : row.view?.page?.matching === 0 ? <p className="py-2 text-xs text-zinc-500" style={{ paddingLeft: `${28 + row.depth * 16}px` }}>
+              Nothing in this folder matches the age filter.
+            </p>
             : row.view?.page ? <nav aria-label={`Pages in ${row.node.name}`} className="flex items-center gap-3 py-2 text-xs text-zinc-400"
               style={{ paddingLeft: `${28 + row.depth * 16}px` }}>
               <button data-page-action="previous" disabled={!row.view.page.previous_cursor || busy} onClick={event => row.view?.go(row.view.page!.previous_cursor, event.currentTarget)} className="px-2 py-1 bg-zinc-800 rounded disabled:opacity-30">Previous</button>
-              <span>{row.view.page.children.length} entries on this page of {row.node.child_count.toLocaleString("en-US")}</span>
+              <span>{row.view.page.children.length} entries on this page of {row.view.page.matching.toLocaleString("en-US")}{isFiltered(options) ? " matching" : ""}</span>
               <button data-page-action="next" disabled={!row.view.page.next_cursor || busy} onClick={event => row.view?.go(row.view.page!.next_cursor, event.currentTarget)} className="px-2 py-1 bg-zinc-800 rounded disabled:opacity-30">Next</button>
             </nav> : <LoadingEntries />}
         </div>;

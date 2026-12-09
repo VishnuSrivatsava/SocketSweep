@@ -37,7 +37,7 @@ class StreamScanTests(DaemonHarness):
             if started['type'] == 'error':
                 return started, {}, []
             self.assertEqual(started['type'], 'started')
-            self.assertEqual(started['stream_version'], 1)
+            self.assertEqual(started['stream_version'], 2)
             entries, batches = {}, []
             while True:
                 item, count = frame(client)
@@ -100,6 +100,22 @@ class StreamScanTests(DaemonHarness):
         self.assertEqual(self.request('SCAN_ROOT_INFO')['canonical_root'], str(target.resolve()))
         for command in ['SCAN_ROOT_INFOX', 'SCAN_ROOT_INFO /', 'SCAN_ROOT_INFO ']:
             self.assertEqual(self.request(command)['status'], 'error')
+
+    def test_entries_carry_their_modification_time(self):
+        folder = self.root / 'dated'
+        folder.mkdir()
+        old = folder / 'old.txt'
+        old.write_text('x')
+        os.utime(old, (1_500_000_000, 1_500_000_000))
+        os.utime(folder, (1_600_000_000, 1_600_000_000))
+        root_mtime = int(self.root.stat().st_mtime)
+        done, entries, _ = self.collect()
+        self.assertEqual(done['type'], 'done')
+        by_name = {entry['name']: entry for entry in entries.values()}
+        self.assertEqual(by_name['old.txt']['mtime'], 1_500_000_000)
+        self.assertEqual(by_name['dated']['mtime'], 1_600_000_000)
+        self.assertEqual(entries[0]['mtime'], root_mtime)
+        self.assertTrue(all(isinstance(entry['mtime'], int) for entry in entries.values()))
 
     def test_stream_requires_authentication_before_any_frames(self):
         for prefix in ["", f"AUTH {'0' * 64}\n"]:

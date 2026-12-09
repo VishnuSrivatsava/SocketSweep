@@ -348,7 +348,7 @@ mod tests {
             entries.extend([dir, a, b]);
         }
         let mut bytes = frame(
-            json!({"type":"started","data":{"stream_version":1,"root":"/fixture","read_only":false}}),
+            json!({"type":"started","data":{"stream_version":2,"root":"/fixture","read_only":false}}),
         );
         bytes.extend(frame(json!({"type":"entries","data":{"entries":entries}})));
         bytes.extend(frame(json!({"type":"done","data":{"total_files":2,"total_dirs":2,"total_size":12,
