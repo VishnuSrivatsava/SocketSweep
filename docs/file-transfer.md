@@ -10,10 +10,13 @@ streams exactly `fstat` bytes over the existing authenticated forward, so a
 path that became a symlink, shrank, or was replaced after the scan is rejected
 instead of silently re-read. Export is normal-mode only (the daemon runs as
 `shell`, so kernel permissions enforce the shared-storage policy), stages into
-an exclusive `.name.export-<id>.part` file beside the user-chosen destination,
-verifies the received size against both the stream header and the catalog, and
-commits with a no-clobber `hard_link` (exclusive `create_new` + copy fallback
-on filesystems without link support). The destination is chosen in a native
+an exclusive `.socketsweep-export-<id>.part` file beside the user-chosen
+destination, verifies the received size against both the stream header and the
+catalog, and commits with a no-replace rename (`renamex_np(RENAME_EXCL)` on
+macOS, `renameat2(RENAME_NOREPLACE)` on Linux, `MoveFileExW` without
+`MOVEFILE_REPLACE_EXISTING` on Windows). Filesystems that refuse the no-replace
+flag, such as exFAT and FAT on macOS, get an exclusive `create_new` of the
+destination and a copy of the staging file instead. The destination is chosen in a native
 save dialog owned by Rust; an existing destination is never replaced, and a
 name that appears after the picker fails the commit safely. Errors distinguish
 stale session/authentication loss from ordinary transfer failures and collisions.

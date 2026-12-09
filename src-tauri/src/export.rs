@@ -369,6 +369,12 @@ pub(crate) fn commit_no_clobber(part: &Path, destination: &Path) -> Result<(), S
         };
         if rc != 0 {
             return Err(match std::io::Error::last_os_error().raw_os_error() {
+                // exFAT and FAT on macOS, and some FUSE filesystems on Linux,
+                // refuse the no-replace flag (and hard links) but still honour
+                // exclusive creation.
+                Some(libc::ENOTSUP) | Some(libc::EOPNOTSUPP) | Some(libc::EINVAL) => {
+                    return copy_no_clobber(part, destination);
+                }
                 Some(libc::EEXIST) | Some(libc::ENOTEMPTY) => {
                     "A file appeared at the destination; your original file was not modified.".into()
                 }
@@ -412,6 +418,53 @@ pub(crate) fn commit_no_clobber(part: &Path, destination: &Path) -> Result<(), S
             });
         }
         Ok(())
+    }
+}
+
+/// Publish by copying into an exclusively created destination, for
+/// filesystems without a no-replace rename. Exclusive creation refuses an
+/// existing name, so nothing is ever overwritten; on failure only the file
+/// this call created is removed. The caller removes the staging file.
+#[cfg(unix)]
+fn copy_no_clobber(part: &Path, destination: &Path) -> Result<(), String> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let mut source = std::fs::File::open(part)
+        .map_err(|e| format!("Cannot publish the export: {e}"))?;
+    let expected = source
+        .metadata()
+        .map_err(|e| format!("Cannot publish the export: {e}"))?
+        .len();
+    let mut output = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(destination)
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::AlreadyExists {
+                "A file appeared at the destination; your original file was not modified.".to_string()
+            } else {
+                format!("Cannot publish the export: {error}")
+            }
+        })?;
+    let copied = std::io::copy(&mut source, &mut output)
+        .and_then(|copied| output.sync_all().map(|()| copied));
+    match copied {
+        Ok(copied) if copied == expected => Ok(()),
+        result => {
+            // Remove the destination only while it is still the file we made.
+            let ours = output.metadata().ok();
+            drop(output);
+            if let (Some(ours), Ok(now)) = (ours, std::fs::symlink_metadata(destination)) {
+                if ours.dev() == now.dev() && ours.ino() == now.ino() {
+                    let _ = std::fs::remove_file(destination);
+                }
+            }
+            Err(match result {
+                Err(error) => format!("Cannot publish the export: {error}"),
+                Ok(_) => "Cannot publish the export: the copy was incomplete.".into(),
+            })
+        }
     }
 }
 
@@ -601,6 +654,31 @@ mod tests {
         commit_no_clobber(&part, &destination).unwrap();
         assert_eq!(std::fs::read(&destination).unwrap(), b"new bytes");
         assert!(!part.exists());
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copy_commit_refuses_an_existing_target_and_otherwise_copies_the_part() {
+        let directory = temp_dir("copy-commit");
+        let part = directory.join(".part");
+        std::fs::write(&part, b"new bytes").unwrap();
+        let destination = directory.join("target.bin");
+        std::fs::write(&destination, b"original bytes").unwrap();
+
+        let error = copy_no_clobber(&part, &destination).unwrap_err();
+        assert!(error.contains("your original file was not modified"), "{error}");
+        assert_eq!(std::fs::read(&destination).unwrap(), b"original bytes");
+
+        let link = directory.join("link.bin");
+        std::os::unix::fs::symlink(&destination, &link).unwrap();
+        assert!(copy_no_clobber(&part, &link).is_err());
+        assert_eq!(std::fs::read(&destination).unwrap(), b"original bytes");
+
+        let fresh = directory.join("fresh.bin");
+        copy_no_clobber(&part, &fresh).unwrap();
+        assert_eq!(std::fs::read(&fresh).unwrap(), b"new bytes");
+        assert!(part.exists(), "the caller owns the staging file");
         std::fs::remove_dir_all(directory).unwrap();
     }
 
