@@ -45,6 +45,11 @@ namespace cfg {
     constexpr int         LISTEN_BACKLOG    = 4;
     constexpr int         MAX_DEPTH         = 64;
     constexpr int         RECV_TIMEOUT_SEC  = 30;
+    // Time a new connection has to send its AUTH line. SocketSweep sends AUTH
+    // and its command in one write right after connecting.
+    constexpr int         AUTH_TIMEOUT_MS   = 5000;
+    // Connections still waiting to authenticate; the oldest is dropped first.
+    constexpr size_t      MAX_PENDING_AUTH  = 16;
     constexpr size_t      MAX_COMMAND_BYTES = 16 * 1024;
     constexpr int         DEFAULT_SCAN_THREADS = 4;
 }
@@ -171,6 +176,68 @@ static bool recv_line(int fd, std::string& line) {
         line.append(buffer, payload);
         if (complete) return true;
     }
+}
+
+// Compares without stopping at the first differing byte.
+static bool same_secret(const std::string& a, const std::string& b) {
+    if (a.size() != b.size()) return false;
+    unsigned char difference = 0;
+    for (size_t i = 0; i < a.size(); ++i) {
+        difference |= static_cast<unsigned char>(a[i] ^ b[i]);
+    }
+    return difference == 0;
+}
+
+// Reads one connection's AUTH line without ever blocking, so connections that
+// are slow or never authenticate cannot delay one that does. The accept loop
+// polls every waiting connection and calls step() whenever one is readable.
+class AuthReader {
+public:
+    enum class State { Waiting, Accepted, Rejected };
+
+    State step(int fd) {
+        char buffer[4096];
+        for (;;) {
+            // Peek, then consume only through the first newline: the command
+            // line stays in the socket for recv_line.
+            ssize_t n = ::recv(fd, buffer, sizeof(buffer), MSG_PEEK | MSG_DONTWAIT);
+            if (n < 0 && errno == EINTR) continue;
+            if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return State::Waiting;
+            if (n <= 0) return State::Rejected;
+            const char* newline = static_cast<const char*>(std::memchr(buffer, '\n', static_cast<size_t>(n)));
+            const size_t length = newline ? static_cast<size_t>(newline - buffer) + 1 : static_cast<size_t>(n);
+            n = ::recv(fd, buffer, length, MSG_DONTWAIT);
+            if (n < 0 && errno == EINTR) continue;
+            if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return State::Waiting;
+            if (n <= 0) return State::Rejected;
+            const bool complete = buffer[n - 1] == '\n';
+            const size_t payload = static_cast<size_t>(n) - (complete ? 1 : 0);
+            seen_ += payload;
+            if (seen_ > cfg::MAX_COMMAND_BYTES) return State::Rejected;
+            // Keep reading a wrong line to its end, so the rejection is read
+            // rather than reset, but never store more than a valid AUTH line.
+            if (std::memchr(buffer, '\r', payload) || std::memchr(buffer, '\0', payload) ||
+                line_.size() + payload > expected().size()) {
+                invalid_ = true;
+            } else {
+                line_.append(buffer, payload);
+            }
+            if (complete) {
+                return !invalid_ && same_secret(line_, expected()) ? State::Accepted : State::Rejected;
+            }
+        }
+    }
+
+private:
+    static std::string expected() { return "AUTH " + g_session_token; }
+    std::string line_;
+    size_t seen_ = 0;
+    bool invalid_ = false;
+};
+
+static void reject_authentication(int fd) {
+    JsonStream out(fd);
+    out.write("{\"status\":\"error\",\"message\":\"Authentication failed\"}\n");
 }
 
 static bool valid_token(const std::string& token) {
@@ -406,17 +473,13 @@ static FileNode scan(const std::string& path, const std::string& name,
 #include "file_read.h"
 
 // ── Command dispatch ────────────────────────────────────────────────────────
+// Serves the one command of a connection whose AUTH line was accepted.
 static void handle_client(int fd) {
     struct timeval tv { cfg::RECV_TIMEOUT_SEC, 0 };
     ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
 
     JsonStream out(fd);
-    std::string auth;
-    if (!recv_line(fd, auth) || auth != "AUTH " + g_session_token) {
-        out.write("{\"status\":\"error\",\"message\":\"Authentication failed\"}\n");
-        return;
-    }
     std::string cmd;
     if (!recv_line(fd, cmd) || cmd.empty()) {
         out.write("{\"status\":\"error\",\"message\":\"Invalid command framing\"}\n");
@@ -725,25 +788,71 @@ int main(int argc, char* argv[]) {
     std::fprintf(stderr, "[engine] Listening on %s:%u  (pid %d)\n",
                  cfg::BIND_ADDR, port, static_cast<int>(::getpid()));
 
+    // Connections waiting for their AUTH line. Commands still run one at a
+    // time, but only once their connection has authenticated.
+    struct Pending {
+        int fd;
+        std::chrono::steady_clock::time_point deadline;
+        AuthReader auth;
+    };
+    std::vector<Pending> pending;
+    const auto drop = [](const Pending& waiting, bool reply) {
+        if (reply) reject_authentication(waiting.fd);
+        ::close(waiting.fd);
+    };
+
     while (g_running) {
-        fd_set fds;
-        FD_ZERO(&fds);
-        FD_SET(srv, &fds);
-        struct timeval tv { 1, 0 };
-        int sel = ::select(srv + 1, &fds, nullptr, nullptr, &tv);
-        if (sel <= 0) continue;
+        auto now = std::chrono::steady_clock::now();
+        int wait_ms = 1000;
+        for (const auto& waiting : pending) {
+            const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(waiting.deadline - now).count();
+            wait_ms = static_cast<int>(std::max<long long>(0, std::min<long long>(wait_ms, left)));
+        }
+        std::vector<struct pollfd> events{{srv, POLLIN, 0}};
+        for (const auto& waiting : pending) events.push_back({waiting.fd, POLLIN, 0});
+        if (::poll(events.data(), events.size(), wait_ms) < 0 && errno != EINTR) continue;
 
-        struct sockaddr_in peer{};
-        socklen_t peer_len = sizeof(peer);
-        int client = ::accept(srv, reinterpret_cast<sockaddr*>(&peer), &peer_len);
-        if (client < 0) continue;
+        // Read before expiring: a connection whose line arrived during a long
+        // command must not be dropped for waiting on this loop.
+        std::vector<int> accepted;
+        std::vector<Pending> still;
+        now = std::chrono::steady_clock::now();
+        for (size_t i = 0; i < pending.size(); ++i) {
+            auto& waiting = pending[i];
+            const auto state = events[i + 1].revents ? waiting.auth.step(waiting.fd) : AuthReader::State::Waiting;
+            if (state == AuthReader::State::Accepted) accepted.push_back(waiting.fd);
+            else if (state == AuthReader::State::Rejected) drop(waiting, true);
+            else if (now >= waiting.deadline) drop(waiting, true);
+            else still.push_back(std::move(waiting));
+        }
+        pending = std::move(still);
 
-        std::fprintf(stderr, "[engine] Client connected\n");
-        handle_client(client);
-        ::close(client);
-        std::fprintf(stderr, "[engine] Client disconnected\n");
+        if (events[0].revents & POLLIN) {
+            struct sockaddr_in peer{};
+            socklen_t peer_len = sizeof(peer);
+            int client = ::accept(srv, reinterpret_cast<sockaddr*>(&peer), &peer_len);
+            if (client >= 0) {
+                if (pending.size() >= cfg::MAX_PENDING_AUTH) {
+                    drop(pending.front(), false);
+                    pending.erase(pending.begin());
+                }
+                pending.push_back({client, now + std::chrono::milliseconds(cfg::AUTH_TIMEOUT_MS), AuthReader{}});
+            }
+        }
+
+        for (size_t i = 0; i < accepted.size(); ++i) {
+            if (!g_running) {
+                ::close(accepted[i]);
+                continue;
+            }
+            std::fprintf(stderr, "[engine] Client connected\n");
+            handle_client(accepted[i]);
+            ::close(accepted[i]);
+            std::fprintf(stderr, "[engine] Client disconnected\n");
+        }
     }
 
+    for (const auto& waiting : pending) ::close(waiting.fd);
     ::close(srv);
     std::fprintf(stderr, "[engine] Shutdown complete.\n");
     return 0;

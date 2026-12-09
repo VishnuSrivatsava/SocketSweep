@@ -10,8 +10,14 @@ stream. Commands cannot contain CR, LF, or NUL, and retain the 16 KiB limit.
 
 Command input is read in bounded 4 KiB chunks. The daemon peeks before consuming
 through one newline, leaving surplus bytes in the socket for the next AUTH/command
-read or the stream's extra-byte check. Each line has one absolute 30-second
-deadline; short reads and interrupted syscalls do not reset it.
+read or the stream's extra-byte check. The command line has one absolute
+30-second deadline; short reads and interrupted syscalls do not reset it.
+
+The daemon runs one command at a time, but it reads `AUTH` lines without
+blocking. Up to 16 connections can wait to authenticate at once, the oldest
+dropped first, and each has 5 seconds to send its line. A connection that never
+authenticates, or sends its line slowly, cannot delay one that authenticates.
+The secret is compared in constant time.
 
 ## Framing and records
 

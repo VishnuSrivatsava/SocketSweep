@@ -62,7 +62,9 @@ class DaemonHarness(unittest.TestCase):
                                         stdin=subprocess.PIPE,
                                         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         self.addCleanup(self.stop)
-        for _ in range(100):
+        # macOS checks a freshly built binary on its first launch, which can
+        # take over a second; allow five before calling startup failed.
+        for _ in range(500):
             try:
                 self.request("PING")
                 break
@@ -199,6 +201,31 @@ class DaemonTests(DaemonHarness):
             self.assertEqual(self.raw_request(wrong)["status"], "error")
         self.assertTrue(target.exists())
         self.assertEqual(self.request("PING")["status"], "ok")
+
+    def test_connections_that_do_not_authenticate_never_delay_one_that_does(self):
+        # One silent connection, one sending its AUTH line a byte at a time,
+        # and more silent ones than the daemon keeps waiting at once.
+        idle = [socket.create_connection(("127.0.0.1", self.port)) for _ in range(20)]
+        slow = socket.create_connection(("127.0.0.1", self.port))
+        self.addCleanup(lambda: [connection.close() for connection in idle + [slow]])
+        slow.sendall(b"AUTH ")
+        time.sleep(0.2)
+        started = time.monotonic()
+        self.assertEqual(self.request("PING")["status"], "ok")
+        self.assertLess(time.monotonic() - started, 1)
+        # The slow connection still authenticates once its line is complete.
+        slow.sendall(f"{self.token}\nPING\n".encode())
+        slow.settimeout(2)
+        self.assertIn(b'"pong"', slow.recv(4096))
+
+    def test_a_connection_that_never_authenticates_is_refused_after_its_deadline(self):
+        with socket.create_connection(("127.0.0.1", self.port), timeout=10) as idle:
+            started = time.monotonic()
+            reply = idle.recv(4096)
+            waited = time.monotonic() - started
+        self.assertIn(b"Authentication failed", reply)
+        self.assertGreater(waited, 4)
+        self.assertLess(waited, 8)
 
     def test_delete_preserves_filename_spaces(self):
         sibling = self.root / "report"
