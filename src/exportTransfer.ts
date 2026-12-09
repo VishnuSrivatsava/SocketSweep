@@ -15,6 +15,9 @@ export interface ExportProgress {
   stage: ExportStage;
   bytesCopied: number;
   totalBytes: number;
+  /** In a bulk export: the file (from 1) being saved, of how many. */
+  item?: number;
+  items?: number;
 }
 
 export interface ExportResult {
@@ -45,7 +48,11 @@ export function parseExportProgress(value: unknown, exportId: string): ExportPro
   const bytesCopied = safeCount(record.bytes_copied);
   const totalBytes = safeCount(record.total_bytes);
   if (!stage || bytesCopied === null || totalBytes === null) return null;
-  return { exportId, stage, bytesCopied, totalBytes };
+  if (record.item === undefined && record.items === undefined) return { exportId, stage, bytesCopied, totalBytes };
+  const item = safeCount(record.item);
+  const items = safeCount(record.items);
+  if (item === null || items === null || item < 1 || item > items) return null;
+  return { exportId, stage, bytesCopied, totalBytes, item, items };
 }
 
 /** Parses the saved result; throws on any shape the backend must never send. */
@@ -65,11 +72,39 @@ export function parseExportResult(value: unknown): ExportResult {
   return { name, path, size, sha256, caveat };
 }
 
+export interface BulkExportResult {
+  folder: string;
+  count: number;
+  size: number;
+  files: Omit<ExportResult, "caveat">[];
+  caveat: string | null;
+}
+
+/** Parses a bulk save result; throws on any shape the backend must never send. */
+export function parseBulkExportResult(value: unknown, count: number): BulkExportResult {
+  const record = plainObject(value);
+  const folder = typeof record?.folder === "string" ? record.folder : "";
+  const size = safeCount(record?.size);
+  const files = Array.isArray(record?.files) ? record.files.map(file => {
+    const parsed = parseExportResult({ ...plainObject(file), status: "saved", caveat: null });
+    return { name: parsed.name, path: parsed.path, size: parsed.size, sha256: parsed.sha256 };
+  }) : [];
+  const caveatRaw = record?.caveat;
+  const caveatMissing = caveatRaw === null || caveatRaw === undefined;
+  const caveat = !caveatMissing && typeof caveatRaw === "string" && caveatRaw.length > 0 ? caveatRaw : null;
+  if (record?.status !== "saved" || !folder || size === null || record.count !== count || files.length !== count
+    || files.reduce((sum, file) => sum + file.size, 0) !== size || (!caveatMissing && caveat === null)) {
+    throw new Error("Export returned an unexpected result");
+  }
+  return { folder, count, size, files, caveat };
+}
+
 export type ExportErrorKind = "cancelled" | "collision" | "stale-session" | "source-changed" | "failed";
 
 /** Classifies backend error text so toasts and log lines can be specific. */
 export function classifyExportError(message: string): ExportErrorKind {
-  if (message === "Export cancelled") return "cancelled";
+  // A bulk save cancelled part-way reads "Saved K of N files, then stopped: Export cancelled".
+  if (message === "Export cancelled" || message.endsWith(": Export cancelled")) return "cancelled";
   if (message.startsWith("Destination already exists")) return "collision";
   if (message.startsWith("Source changed during export")) return "source-changed";
   // Every session-loss variant instructs a reconnect: daemon identity changed,

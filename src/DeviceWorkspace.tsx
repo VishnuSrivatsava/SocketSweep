@@ -46,6 +46,7 @@ export function DeviceWorkspace({ spec, label, active, pushToast, addLog, onEnde
           onDisconnect={workspace.handleDisconnect}
           onNuke={workspace.handleNuke}
           onExport={workspace.handleExport}
+          onExportMany={workspace.handleExportMany}
         />
       )}
       {phase === "ending" && (
@@ -62,6 +63,8 @@ export function DeviceWorkspace({ spec, label, active, pushToast, addLog, onEnde
       {exportState && <ExportDialog
         name={exportState.name}
         size={exportState.size}
+        count={exportState.count}
+        item={exportState.item}
         stage={exportState.stage}
         bytesCopied={exportState.bytesCopied}
         totalBytes={exportState.totalBytes}

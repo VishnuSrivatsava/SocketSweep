@@ -30,6 +30,7 @@ export function ResultScreen({
   onDisconnect,
   onNuke,
   onExport,
+  onExportMany,
   busy,
   deviceSerial,
   deviceLabel,
@@ -39,6 +40,7 @@ export function ResultScreen({
   onDisconnect: () => void;
   onNuke: (nodeIds: number | number[], trigger: HTMLButtonElement) => void;
   onExport: (nodeId: number, name: string, size: number) => void;
+  onExportMany?: (nodeIds: number[]) => void;
   busy: boolean;
   deviceSerial: string;
   deviceLabel: string;
@@ -212,7 +214,7 @@ export function ResultScreen({
         <div ref={searchPanel} hidden={mode !== "search"}
           className={mode === "search" ? "flex flex-col flex-1 min-h-0" : "hidden"}>
           <SearchFiles key={searchVisit} scope={data} folder={searchFolder} active={mode === "search"}
-            busy={busy} onZoom={zoomFromSearch} onNuke={onNuke} onNukeSelected={onNuke} onExport={onExport} />
+            busy={busy} onZoom={zoomFromSearch} onNuke={onNuke} onNukeSelected={onNuke} onExport={onExport} onExportSelected={onExportMany} />
         </div>
       )}
       {mode === "apps" ? <AppUsage key={data.revision} scope={data} busy={busy} /> : mode === "types" ? <FileTypes scope={data} busy={busy} onZoom={onZoom} onNuke={onNuke} onExport={onExport} /> : mode === "largest" ? <LargestFiles scope={data} busy={busy} onZoom={onZoom} onNuke={onNuke} onExport={onExport} /> : mode === "map" && <div className={`flex-1 min-h-0 grid gap-3 px-4 pb-3 ${mapVisible

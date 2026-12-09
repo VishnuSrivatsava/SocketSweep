@@ -21,6 +21,15 @@ save dialog owned by Rust; an existing destination is never replaced, and a
 name that appears after the picker fails the commit safely. Errors distinguish
 stale session/authentication loss from ordinary transfer failures and collisions.
 
+**Saving several files at once:** Search can save up to 1,000 selected files
+into one folder picked in a native folder dialog (`export_files`). Each file
+goes through the same flow as a single export, one at a time: the same staging
+file, `READ`, size checks, rechecks and no-replace commit. Rust picks every
+destination name: the phone name with characters other systems forbid
+replaced by `_`, plus ` (2)`, ` (3)`… when the name exists or was already used
+in this save (compared ignoring case). The first failure or Cancel stops the
+rest and keeps the files already saved; see [search.md](search.md).
+
 **The ADB/MTP comparison below is preliminary**: the ADB figures are backed by
 three verified runs per workload, but the MTP figures rest on one timed
 verified copy per workload (plus one verified untimed whole-fixture copy).

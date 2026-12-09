@@ -15,6 +15,7 @@
   let failView = false;
   let delayedDetail = true;
   let holdDetail = false;
+  let releaseExport = null;
   let releaseDetail;
   let badDetail = null;
   let delayedLargest = true;
@@ -135,7 +136,7 @@
     invoke: async (command, args = {}) => {
       calls.push({ command, args });
       // Every scan-scoped command must name the phone this window connected.
-      if (["delete_item", "delete_items", "export_file", "get_scan_view", "get_scan_node", "get_largest_files", "get_file_types",
+      if (["delete_item", "delete_items", "export_file", "export_files", "get_scan_view", "get_scan_node", "get_largest_files", "get_file_types",
         "get_app_usage", "get_search_results", "get_scan_comparison"].includes(command)) {
         check(args.serial === activeDevice, `${command} targeted ${args.serial}, not the connected ${activeDevice}`);
       }
@@ -324,6 +325,21 @@
         revision += args.nodeIds.length;
         return JSON.stringify({ summary: summary(), message: `Deleted ${args.nodeIds.length} items`, removed: { files: args.nodeIds.length, dirs: 0, size } });
       }
+      if (command === "export_files") {
+        check(!("path" in args) && !("paths" in args) && !("destination" in args) && !("folder" in args), "Frontend passed an export path");
+        check(Array.isArray(args.nodeIds) && args.nodeIds.length > 1 && new Set(args.nodeIds).size === args.nodeIds.length
+          && args.revision === revision && !readOnly && typeof args.exportId === "string", "Unsafe mock bulk export");
+        const files = args.nodeIds.map(id => detail(id).node);
+        const size = files.reduce((sum, file) => sum + file.size, 0);
+        let index = 0;
+        const send = message => registeredCallbacks.get(args.onProgress.id)({ index: index++, message });
+        send({ export_id: "someone-else", stage: "transferring", bytes_copied: 1, total_bytes: 1, item: 2, items: 2 });
+        send({ export_id: args.exportId, stage: "transferring", bytes_copied: files[0].size, total_bytes: size, item: 1, items: files.length });
+        await new Promise(resolve => { releaseExport = resolve; });
+        return JSON.stringify({ status: "saved", folder: "/Users/fixture/Saved", count: files.length, size, caveat: null,
+          files: files.map(file => ({ name: file.name, path: `/Users/fixture/Saved/${file.name}`, size: file.size, sha256: "a".repeat(64) })) });
+      }
+      if (command === "acknowledge_export_progress") return null;
       throw Error(`Unexpected IPC ${command}`);
     },
   };
@@ -339,7 +355,7 @@
   const report = (passed, error) => {
     const output = document.createElement("pre");
     output.id = "scan-test-report";
-    output.textContent = JSON.stringify({ fixture: "scan-ui", passed, error, ipc_calls: calls.length, wide_paging: widePaging, expanded_tree: expandedTree, checks: passed ? ["offline fonts under CSP", "bounded collapsed discovery diagnostics", "discovery retry recovery", "setup alignment", "result fonts", "file label semantics", "usable file workspace", "keyboard storage map visibility", "collapsible diagnostics", "complete paging", "directory paging focus and retries", "expanded-tree row growth and keyboard focus", "first-scan comparison", "unchanged comparison after rescan", "deletion delta comparison", "cross-device comparison isolation", "bounded package-folder paging and coverage", "analysis paging keyboard focus", "package query retries and stale replies", "bounded file-type totals", "file-type retry and malformed response", "file-type generation and deletion revision", "file-type coverage and empty scan", "file-type drilldown paging, keyboard and revision", "bounded largest files", "late largest response", "largest query retry", "malformed largest response recovery", "largest ID-only deletion", "largest read-only guards", "largest folder navigation without rescanning", "bounded search results", "scoped search selection", "search page selection", "late search response", "search retry and malformed response", "search ID-only deletion", "bulk search deletion review", "read-only search deletion disabled", "late zoom", "Other tile", "stale confirmation", "exact confirmation whitespace", "reachable long-path confirmation", "native modal keyboard focus and cancellation", "ID-only deletion", "revision refresh", "partial failure", "read-only", "acknowledged shutdown", "unconfirmed shutdown", "reconnect", "stop action ordering", "duplicate rescan guard", "rescan failure recovery", "rescan cancellation recovery", "toast dismissal integration", "bounded diagnostic integration"] : undefined });
+    output.textContent = JSON.stringify({ fixture: "scan-ui", passed, error, ipc_calls: calls.length, wide_paging: widePaging, expanded_tree: expandedTree, checks: passed ? ["offline fonts under CSP", "bounded collapsed discovery diagnostics", "discovery retry recovery", "setup alignment", "result fonts", "file label semantics", "usable file workspace", "keyboard storage map visibility", "collapsible diagnostics", "complete paging", "directory paging focus and retries", "expanded-tree row growth and keyboard focus", "first-scan comparison", "unchanged comparison after rescan", "deletion delta comparison", "cross-device comparison isolation", "bounded package-folder paging and coverage", "analysis paging keyboard focus", "package query retries and stale replies", "bounded file-type totals", "file-type retry and malformed response", "file-type generation and deletion revision", "file-type coverage and empty scan", "file-type drilldown paging, keyboard and revision", "bounded largest files", "late largest response", "largest query retry", "malformed largest response recovery", "largest ID-only deletion", "largest read-only guards", "largest folder navigation without rescanning", "bounded search results", "scoped search selection", "search page selection", "late search response", "search retry and malformed response", "search ID-only deletion", "bulk search save", "bulk search deletion review", "read-only search deletion disabled", "late zoom", "Other tile", "stale confirmation", "exact confirmation whitespace", "reachable long-path confirmation", "native modal keyboard focus and cancellation", "ID-only deletion", "revision refresh", "partial failure", "read-only", "acknowledged shutdown", "unconfirmed shutdown", "reconnect", "stop action ordering", "duplicate rescan guard", "rescan failure recovery", "rescan cancellation recovery", "toast dismissal integration", "bounded diagnostic integration"] : undefined });
     document.body.append(output);
     void fetch("/report", { method: "POST", body: output.textContent }).then(() => {
       if (passed) location.replace("/tests/toast_lifecycle_fixture.html");
@@ -1037,6 +1053,29 @@
     check(!searchCheckbox().checked && !selectionCount(), "Selection survived a deletion revision");
     check(calls.filter(call => call.command === "delete_item").length === deletesBeforeSearch + 1, "Search deletion count wrong");
     check(calls.filter(item => item.command === "run_scan").length === scanCount + 1, "Search browsing rescanned the phone");
+
+    // Bulk save: the selection goes out as IDs only; the backend picks the folder.
+    searchFor("file-21");
+    await waitFor(() => searchRows().length === 11, "Bulk-save search results missing");
+    check(!button("Save selected"), "Save selected offered with nothing selected");
+    searchRows().slice(2, 4).forEach(row => searchCheckbox(row).click());
+    await waitFor(() => selectionCount() === "2 files selected" && button("Save selected"), "Save selected missing");
+    button("Save selected").click();
+    await waitFor(() => releaseExport && document.querySelector("dialog[open]")?.textContent.includes("File 1 of 2"), "Bulk save progress missing");
+    const saveDialog = document.querySelector("dialog[open]");
+    check(document.getElementById(saveDialog.getAttribute("aria-labelledby"))?.textContent.trim() === "Saving 2 files…",
+      "Bulk save dialog has the wrong title");
+    check(!button("Save selected") && !button("Delete selected"), "Selection actions stayed enabled during a save");
+    releaseExport();
+    releaseExport = null;
+    await waitFor(() => !document.querySelector("dialog[open]")
+      && document.querySelector("#toast-container").textContent.includes("Saved 2 files"), "Bulk save result missing");
+    const saveCalls = calls.filter(call => call.command === "export_files");
+    check(saveCalls.length === 1 && saveCalls[0].args.nodeIds.length === 2 && !calls.some(call => call.command === "export_file"),
+      "Bulk save was not one ID-only request");
+    check(selectionCount() === "2 files selected", "A save changed the selection");
+    button("Clear selection").click();
+    await waitFor(() => !selectionCount(), "Selection did not clear after the save");
 
     // Bulk delete: the selection is reviewed in one dialog and sent as IDs only.
     searchFor("file-21");

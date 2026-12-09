@@ -1,7 +1,7 @@
 import { invoke, Channel } from "@tauri-apps/api/core";
 import { parseDeleteResult, parseNodeDetail, parseScanView } from "./scanView";
 import type { PageCursor, ScanScope } from "./scanView";
-import { parseExportResult } from "./exportTransfer";
+import { parseBulkExportResult, parseExportResult } from "./exportTransfer";
 import { parseLargestFiles } from "./largestFilesSummary";
 import { parseSearchResults } from "./searchResults";
 import type { SearchFolder } from "./searchResults";
@@ -83,6 +83,19 @@ export async function exportScanFile(
     serial: scope.serial, generation: scope.generation, revision: scope.revision, nodeId, exportId, onProgress,
   });
   return parseExportResult(JSON.parse(raw));
+}
+
+/** The most files one bulk save accepts; matches the Rust command. */
+export const MAX_BULK_EXPORT = 1000;
+
+/** Saves the selected files into one folder the backend asks the user for. */
+export async function exportScanFiles(
+  scope: ScanScope, nodeIds: number[], exportId: string, onProgress: Channel<unknown>,
+) {
+  const raw = await invoke<string>("export_files", {
+    serial: scope.serial, generation: scope.generation, revision: scope.revision, nodeIds, exportId, onProgress,
+  });
+  return parseBulkExportResult(JSON.parse(raw), nodeIds.length);
 }
 
 export async function cancelExport(exportId: string) {
