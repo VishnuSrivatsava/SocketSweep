@@ -47,6 +47,7 @@ export function DeviceWorkspace({ spec, label, active, pushToast, addLog, onEnde
           onNuke={workspace.handleNuke}
           onExport={workspace.handleExport}
           onExportMany={workspace.handleExportMany}
+          onArchive={workspace.handleArchive}
           duplicateCheck={workspace.duplicateCheck}
           onFindDuplicates={workspace.handleFindDuplicates}
           onCancelDuplicates={workspace.handleCancelDuplicates}
@@ -60,8 +61,9 @@ export function DeviceWorkspace({ spec, label, active, pushToast, addLog, onEnde
       {confirmDelete && <DeleteConfirmation
         items={confirmDelete.items.map(item => ({ path: item.path, size: item.node.size }))}
         trigger={confirmDelete.trigger}
+        archive={confirmDelete.archive}
         onCancel={workspace.cancelDelete}
-        onConfirm={workspace.executeDelete}
+        onConfirm={confirmDelete.archive ? workspace.executeArchive : workspace.executeDelete}
       />}
       {exportState && <ExportDialog
         name={exportState.name}
@@ -71,6 +73,7 @@ export function DeviceWorkspace({ spec, label, active, pushToast, addLog, onEnde
         stage={exportState.stage}
         bytesCopied={exportState.bytesCopied}
         totalBytes={exportState.totalBytes}
+        archive={exportState.archive}
         cancelling={workspace.exportCancelling}
         onCancel={workspace.handleCancelExport}
       />}

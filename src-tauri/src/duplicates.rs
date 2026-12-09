@@ -27,7 +27,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_LINE_BYTES: u64 = 4 * 1024;
 pub(crate) const CANCELLED: &str = "Duplicate check cancelled";
-const LOST: &str = "Device connection lost while checking for duplicates. Reconnect and retry.";
+const LOST: &str = "Device connection lost while reading files on the phone. Reconnect and retry.";
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub(crate) struct DuplicateProgress {
@@ -163,7 +163,7 @@ fn read_line(reader: &mut BufReader<TcpStream>, cancelled: &AtomicBool) -> Resul
         Ok(0) => Err(LOST.into()),
         Ok(_) if line.last() != Some(&b'\n') => {
             if line.len() as u64 > MAX_LINE_BYTES {
-                Err("The phone returned an invalid duplicate check reply".into())
+                Err("The phone returned an invalid file check reply".into())
             } else {
                 Err(LOST.into())
             }
@@ -214,7 +214,7 @@ fn hash_batch(
     (&stream).write_all(payload.as_bytes()).map_err(|_| LOST.to_string())?;
     let mut reader = BufReader::new(stream);
     let header: Header = serde_json::from_slice(&read_line(&mut reader, run.cancelled)?)
-        .map_err(|_| "The phone returned an invalid duplicate check reply".to_string())?;
+        .map_err(|_| "The phone returned an invalid file check reply".to_string())?;
     if header.status != "ok" {
         return Err(header_error(&header));
     }
@@ -225,7 +225,7 @@ fn hash_batch(
     {
         return Err("Daemon identity changed; reconnect and retry.".into());
     }
-    let invalid = || "The phone returned an invalid duplicate check reply".to_string();
+    let invalid = || "The phone returned an invalid file check reply".to_string();
     let mut replies = Vec::with_capacity(files.len());
     let mut counted = 0_u64; // bytes of the current file already reported
     while replies.len() < files.len() {
@@ -397,6 +397,53 @@ pub(crate) fn find(
     }
     set.groups.sort_unstable();
     Ok(set)
+}
+
+/// What the phone found when it read a whole file.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum WholeFile {
+    Hash(String),
+    /// Its size or modification time differs from the scan.
+    Changed,
+    Unavailable,
+}
+
+/// Hashes every byte of each file on the phone, in order: an archive checks
+/// its saved copies against these. Progress reports the "comparing" stage.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn hash_whole(
+    files: &[DuplicateCandidate],
+    binding: &SessionBinding,
+    job_id: &str,
+    cancelled: &AtomicBool,
+    progress_pending: &AtomicBool,
+    send: ProgressSink<'_>,
+    path_of: &dyn Fn(u32) -> Result<String, String>,
+) -> Result<Vec<WholeFile>, String> {
+    if binding.read_only {
+        return Err("Files can be checked on the phone in normal-mode scans only.".into());
+    }
+    let mut run = Run {
+        binding,
+        job_id,
+        cancelled,
+        progress_pending,
+        send,
+        stage: "comparing",
+        files_done: 0,
+        files_total: files.len() as u64,
+        bytes_done: 0,
+        bytes_total: files.iter().map(|file| file.size).sum(),
+    };
+    run.report()?;
+    Ok(hash_all(&mut run, Mode::Full, files, path_of)?
+        .into_iter()
+        .map(|reply| match reply {
+            Reply::Hash { hash, .. } => WholeFile::Hash(hash),
+            Reply::Changed => WholeFile::Changed,
+            Reply::Unavailable => WholeFile::Unavailable,
+        })
+        .collect())
 }
 
 #[cfg(test)]

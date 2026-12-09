@@ -21,6 +21,7 @@ use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 use tauri::ipc::Channel;
 #[cfg(test)]
 mod scan_benchmark;
+mod archive;
 mod duplicates;
 mod export;
 mod scan_stream;
@@ -895,23 +896,50 @@ fn delete_items(serial: String, generation: String, revision: u32, node_ids: Vec
     lock_operation!(&serial);
     with_catalog(&serial, |catalog| catalog.check_delete_many(&generation, revision, &node_ids))?;
     let total = node_ids.len();
+    let mut last = delete_in_order(&serial, &generation, revision, &node_ids, &|_| Ok(()))
+        .map_err(|(done, _, error)| format!("Deleted {done} of {total} items, then stopped: {error}"))?;
+    last["message"] = format!("Deleted {total} items").into();
+    Ok(last.to_string())
+}
+
+/// Deletes checked items in order; the caller holds the operation lock and
+/// has run `check_delete_many`. `before` runs ahead of each item and may stop
+/// the run. Returns the last result with `removed` totalled over every item,
+/// or how many were deleted, the partial totals and the error that stopped it.
+#[allow(clippy::type_complexity)]
+fn delete_in_order(
+    serial: &str,
+    generation: &str,
+    revision: u32,
+    node_ids: &[u32],
+    before: &dyn Fn(usize) -> Result<(), String>,
+) -> Result<serde_json::Value, (usize, serde_json::Value, String)> {
     let (mut size, mut files, mut dirs) = (0_u64, 0_u64, 0_u64);
     let mut last = serde_json::Value::Null;
     for (done, (node_id, revision)) in node_ids.iter().zip(revision..).enumerate() {
-        let stopped = |error: String| format!("Deleted {done} of {total} items, then stopped: {error}");
-        let plan = with_catalog(&serial, |catalog| catalog.prepare_delete(&generation, revision, *node_id))
-            .map_err(stopped)?;
-        let response = daemon_command(&serial, &format!("DELETE {}", plan.path));
-        let raw = finish_delete(&serial, &plan, response).map_err(stopped)?;
-        last = serde_json::from_str(&raw).map_err(|_| stopped("Invalid deletion result".into()))?;
-        let removed = &last["removed"];
-        size = size.saturating_add(removed["size"].as_u64().unwrap_or(0));
-        files = files.saturating_add(removed["files"].as_u64().unwrap_or(0));
-        dirs = dirs.saturating_add(removed["dirs"].as_u64().unwrap_or(0));
+        let step = (|| {
+            before(done)?;
+            let plan = with_catalog(serial, |catalog| catalog.prepare_delete(generation, revision, *node_id))?;
+            let response = daemon_command(serial, &format!("DELETE {}", plan.path));
+            let raw = finish_delete(serial, &plan, response)?;
+            serde_json::from_str::<serde_json::Value>(&raw).map_err(|_| "Invalid deletion result".to_string())
+        })();
+        match step {
+            Ok(value) => {
+                let removed = &value["removed"];
+                size = size.saturating_add(removed["size"].as_u64().unwrap_or(0));
+                files = files.saturating_add(removed["files"].as_u64().unwrap_or(0));
+                dirs = dirs.saturating_add(removed["dirs"].as_u64().unwrap_or(0));
+                last = value;
+            }
+            Err(error) => {
+                last["removed"] = serde_json::json!({ "size": size, "files": files, "dirs": dirs });
+                return Err((done, last, error));
+            }
+        }
     }
-    last["message"] = format!("Deleted {total} items").into();
     last["removed"] = serde_json::json!({ "size": size, "files": files, "dirs": dirs });
-    Ok(last.to_string())
+    Ok(last)
 }
 
 /// Applies a delete result to `serial`'s scan. A failure discards only that
@@ -1125,6 +1153,179 @@ async fn export_files(
     )
 }
 
+/// Saves the selected files into a folder the user picks, checks each copy
+/// against the phone, then deletes only the files whose copy matched (#272).
+/// Saving holds no operation lock, like an export; deleting takes it and
+/// rechecks the selection first. Once the folder is chosen the result always
+/// reports what was archived and what stayed, even when the run stopped.
+#[tauri::command(async)]
+#[allow(clippy::too_many_arguments)]
+async fn archive_files(
+    app: tauri::AppHandle,
+    serial: String,
+    generation: String,
+    revision: u32,
+    node_ids: Vec<u32>,
+    archive_id: String,
+    on_progress: Channel<ExportProgress>,
+) -> Result<String, String> {
+    use tauri_plugin_dialog::DialogExt;
+    export::validate_export_id(&archive_id)?;
+    if node_ids.is_empty() || node_ids.len() > MAX_BULK_EXPORT.min(MAX_BULK_DELETE) {
+        return Err(format!("Select between 1 and {MAX_BULK_EXPORT} files to archive."));
+    }
+    let (items, binding) = {
+        let stores = scan_stores()?;
+        let catalog = stores.get(&serial).ok_or(NO_SCAN_FOR_DEVICE)?;
+        // Refuse up front anything that could be saved but never deleted.
+        catalog.check_delete_many(&generation, revision, &node_ids)?;
+        let items = node_ids
+            .iter()
+            .map(|&id| catalog.prepare_export(&generation, revision, id).map(|plan| archive::Item { id, plan }))
+            .collect::<Result<Vec<_>, _>>()?;
+        let connection = active_connection(&serial)?;
+        (
+            items,
+            export::SessionBinding {
+                token: connection.token,
+                serial: connection.serial,
+                address: connection.address,
+                read_only: connection.read_only,
+            },
+        )
+    };
+    if binding.read_only {
+        return Err("Archive is available in normal-mode scans only.".into());
+    }
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let progress_pending = Arc::new(AtomicBool::new(false));
+    {
+        let mut active = ACTIVE_EXPORTS.lock().map_err(|_| "Archive state is unavailable")?;
+        if active.contains_key(&archive_id) {
+            return Err("Invalid archive identifier".into());
+        }
+        active.insert(archive_id.clone(), export::ActiveExport {
+            cancelled: cancelled.clone(),
+            progress_pending: progress_pending.clone(),
+            socket: None,
+        });
+    }
+    let _registration = ExportRegistration(archive_id.clone());
+    let dialog_app = app.clone();
+    let folder = tauri::async_runtime::spawn_blocking(move || {
+        dialog_app.dialog().file().set_title("Archive selected files into").blocking_pick_folder()
+    })
+    .await
+    .map_err(|e| format!("Cannot open the folder dialog: {e}"))?;
+    let Some(folder) = folder else {
+        return Err(archive::CANCELLED.into());
+    };
+    let folder = export::destination_path(folder)?;
+    if cancelled.load(Ordering::SeqCst) {
+        return Err(archive::CANCELLED.into());
+    }
+    let send = |progress: ExportProgress| {
+        on_progress
+            .send(progress)
+            .map_err(|e| format!("Cannot deliver archive progress: {e}"))
+    };
+    let recheck = || {
+        let current = session_connection(&binding.serial)?;
+        export::binding_matches(current.as_ref(), &binding)?;
+        with_catalog(&binding.serial, |catalog| catalog.require_scope(&generation, revision))
+    };
+    let checked = archive::save_and_check(
+        &folder, &items, &binding, &archive_id, &cancelled, &progress_pending, &send, &recheck,
+    )?;
+    let mut kept = checked.kept;
+    let mut stopped = checked.stopped;
+    let mut archived: Vec<(usize, export::Saved)> = Vec::new();
+    let mut deletion = serde_json::Value::Null;
+    let mut scan_lost = false;
+    if !checked.verified.is_empty() {
+        lock_operation!(&serial);
+        let ids: Vec<u32> = checked.verified.iter().map(|(index, _)| items[*index].id).collect();
+        let ready = recheck().and_then(|()| {
+            with_catalog(&serial, |catalog| catalog.check_delete_many(&generation, revision, &ids))
+        });
+        let count = ids.len() as u32;
+        let before = |done: usize| {
+            if cancelled.load(Ordering::SeqCst) {
+                return Err(archive::CANCELLED.to_string());
+            }
+            progress_pending.store(false, Ordering::SeqCst);
+            send(ExportProgress {
+                export_id: archive_id.clone(),
+                stage: "deleting",
+                bytes_copied: done as u64,
+                total_bytes: u64::from(count),
+                item: Some(done as u32 + 1),
+                items: Some(count),
+            })
+        };
+        let outcome = match ready {
+            Ok(()) => delete_in_order(&serial, &generation, revision, &ids, &before),
+            Err(error) => Err((0, serde_json::Value::Null, error)),
+        };
+        let deleted = match outcome {
+            Ok(value) => {
+                deletion = value;
+                ids.len()
+            }
+            Err((done, value, error)) => {
+                deletion = value;
+                let error = if cancelled.load(Ordering::SeqCst) { archive::CANCELLED.to_string() } else { error };
+                // A failed DELETE discards the scan; a refusal before it does not.
+                scan_lost = with_catalog(&serial, |catalog| catalog.require_scope(&generation, revision + done as u32)).is_err();
+                stopped = Some(error.clone());
+                done
+            }
+        };
+        for (position, (index, file)) in checked.verified.into_iter().enumerate() {
+            if position < deleted {
+                archived.push((index, file));
+            } else {
+                let reason = match &stopped {
+                    Some(error) => format!("Copied and checked, but not deleted: {error}"),
+                    None => "Copied and checked, but not deleted".into(),
+                };
+                kept.push(archive::Kept { index, reason, copy: Some(file.path) });
+            }
+        }
+        kept.sort_by_key(|kept| kept.index);
+    }
+    let caveat = archived.iter().find_map(|(_, file)| file.caveat.clone());
+    let summary = if scan_lost || archived.is_empty() { serde_json::Value::Null } else { deletion["summary"].take() };
+    let removed = if deletion["removed"].is_object() {
+        deletion["removed"].take()
+    } else {
+        serde_json::json!({ "size": 0, "files": 0, "dirs": 0 })
+    };
+    Ok(serde_json::json!({
+        "status": "archived",
+        "folder": folder.display().to_string(),
+        "count": items.len(),
+        "archived": archived.iter().map(|(index, file)| {
+            let mut value = file.json();
+            value["source"] = items[*index].plan.path.clone().into();
+            value
+        }).collect::<Vec<_>>(),
+        "kept": kept.iter().map(|kept| serde_json::json!({
+            "source": items[kept.index].plan.path,
+            "size": items[kept.index].plan.size,
+            "reason": kept.reason,
+            "copy": kept.copy,
+        })).collect::<Vec<_>>(),
+        "removed": removed,
+        "summary": summary,
+        "stopped": stopped,
+        "cancelled": checked.cancelled || stopped.as_deref() == Some(archive::CANCELLED),
+        "scan_lost": scan_lost,
+        "caveat": caveat,
+    })
+    .to_string())
+}
+
 /// Checks the current scan for identical files (#271). Like an export it is
 /// read-only and holds no operation lock; Cancel and progress acknowledgement
 /// reuse the export registry under the same kind of job ID. The result is
@@ -1252,6 +1453,7 @@ pub fn run() {
             delete_items,
             export_file,
             export_files,
+            archive_files,
             find_duplicates,
             get_duplicates,
             cancel_export,

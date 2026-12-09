@@ -8,7 +8,8 @@ export interface ExportScope {
   revision: number;
 }
 
-export type ExportStage = "transferring" | "committing";
+/** An archive adds "verifying" (the phone hashes its originals) and "deleting". */
+export type ExportStage = "transferring" | "committing" | "verifying" | "deleting";
 
 export interface ExportProgress {
   exportId: string;
@@ -28,7 +29,7 @@ export interface ExportResult {
   caveat: string | null;
 }
 
-const STAGES: readonly ExportStage[] = ["transferring", "committing"];
+const STAGES: readonly ExportStage[] = ["transferring", "committing", "verifying", "deleting"];
 
 function safeCount(value: unknown): number | null {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;

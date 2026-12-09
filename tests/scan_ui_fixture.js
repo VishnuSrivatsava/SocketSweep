@@ -16,6 +16,7 @@
   let delayedDetail = true;
   let holdDetail = false;
   let releaseExport = null;
+  let releaseArchive = null;
   let duplicateSet = null;
   let releaseDuplicates = null;
   let cancelledDuplicates = false;
@@ -352,6 +353,26 @@
         return JSON.stringify({ status: "saved", folder: "/Users/fixture/Saved", count: files.length, size, caveat: null,
           files: files.map(file => ({ name: file.name, path: `/Users/fixture/Saved/${file.name}`, size: file.size, sha256: "a".repeat(64) })) });
       }
+      if (command === "archive_files") {
+        check(!("path" in args) && !("paths" in args) && !("destination" in args) && !("folder" in args), "Frontend passed an archive path");
+        check(Array.isArray(args.nodeIds) && args.nodeIds.length === 3 && new Set(args.nodeIds).size === 3
+          && args.revision === revision && !readOnly && typeof args.archiveId === "string", "Unsafe mock archive");
+        const files = args.nodeIds.map(id => detail(id));
+        let index = 0;
+        const send = message => registeredCallbacks.get(args.onProgress.id)({ index: index++, message });
+        send({ export_id: args.archiveId, stage: "verifying", bytes_copied: 1, total_bytes: 3, item: 2, items: 3 });
+        await new Promise(resolve => { releaseArchive = resolve; });
+        releaseArchive = null;
+        // The first two copies match the phone; the third changed and stays.
+        const archived = files.slice(0, 2);
+        rootChildren = rootChildren.filter(item => !archived.some(file => file.node.id === item.id));
+        revision += archived.length;
+        return JSON.stringify({ status: "archived", folder: "/Users/fixture/Archive", count: 3,
+          archived: archived.map(file => ({ name: file.node.name, path: `/Users/fixture/Archive/${file.node.name}`, size: file.node.size, sha256: "b".repeat(64), source: file.path })),
+          kept: [{ source: files[2].path, size: files[2].node.size, reason: "Changed on the phone since the scan", copy: `/Users/fixture/Archive/${files[2].node.name}` }],
+          removed: { files: 2, dirs: 0, size: archived.reduce((sum, file) => sum + file.node.size, 0) },
+          summary: summary(), stopped: null, cancelled: false, scan_lost: false, caveat: null });
+      }
       if (command === "acknowledge_export_progress") return null;
       if (command === "find_duplicates" || command === "get_duplicates") {
         check(args.serial === activeDevice && args.revision === revision && !readOnly, `Unsafe ${command} request`);
@@ -393,7 +414,7 @@
   const report = (passed, error) => {
     const output = document.createElement("pre");
     output.id = "scan-test-report";
-    output.textContent = JSON.stringify({ fixture: "scan-ui", passed, error, ipc_calls: calls.length, wide_paging: widePaging, expanded_tree: expandedTree, checks: passed ? ["offline fonts under CSP", "bounded collapsed discovery diagnostics", "discovery retry recovery", "setup alignment", "result fonts", "file label semantics", "usable file workspace", "keyboard storage map visibility", "file view sort, age filter and dates", "collapsible diagnostics", "complete paging", "directory paging focus and retries", "expanded-tree row growth and keyboard focus", "first-scan comparison", "unchanged comparison after rescan", "deletion delta comparison", "cross-device comparison isolation", "bounded package-folder paging and coverage", "analysis paging keyboard focus", "package query retries and stale replies", "bounded file-type totals", "file-type retry and malformed response", "file-type generation and deletion revision", "file-type coverage and empty scan", "file-type drilldown paging, keyboard and revision", "bounded largest files", "late largest response", "largest query retry", "malformed largest response recovery", "largest ID-only deletion", "largest read-only guards", "largest folder navigation without rescanning", "bounded search results", "scoped search selection", "search page selection", "late search response", "search retry and malformed response", "search ID-only deletion", "bulk search save", "bulk search deletion review", "duplicate check, keep choice and reviewed deletion", "read-only search deletion disabled", "late zoom", "Other tile", "stale confirmation", "exact confirmation whitespace", "reachable long-path confirmation", "native modal keyboard focus and cancellation", "ID-only deletion", "revision refresh", "partial failure", "read-only", "acknowledged shutdown", "unconfirmed shutdown", "reconnect", "stop action ordering", "duplicate rescan guard", "rescan failure recovery", "rescan cancellation recovery", "toast dismissal integration", "bounded diagnostic integration"] : undefined });
+    output.textContent = JSON.stringify({ fixture: "scan-ui", passed, error, ipc_calls: calls.length, wide_paging: widePaging, expanded_tree: expandedTree, checks: passed ? ["offline fonts under CSP", "bounded collapsed discovery diagnostics", "discovery retry recovery", "setup alignment", "result fonts", "file label semantics", "usable file workspace", "keyboard storage map visibility", "file view sort, age filter and dates", "collapsible diagnostics", "complete paging", "directory paging focus and retries", "expanded-tree row growth and keyboard focus", "first-scan comparison", "unchanged comparison after rescan", "deletion delta comparison", "cross-device comparison isolation", "bounded package-folder paging and coverage", "analysis paging keyboard focus", "package query retries and stale replies", "bounded file-type totals", "file-type retry and malformed response", "file-type generation and deletion revision", "file-type coverage and empty scan", "file-type drilldown paging, keyboard and revision", "bounded largest files", "late largest response", "largest query retry", "malformed largest response recovery", "largest ID-only deletion", "largest read-only guards", "largest folder navigation without rescanning", "bounded search results", "scoped search selection", "search page selection", "late search response", "search retry and malformed response", "search ID-only deletion", "bulk search save", "bulk search deletion review", "archive review, progress and partial report", "duplicate check, keep choice and reviewed deletion", "read-only search deletion disabled", "late zoom", "Other tile", "stale confirmation", "exact confirmation whitespace", "reachable long-path confirmation", "native modal keyboard focus and cancellation", "ID-only deletion", "revision refresh", "partial failure", "read-only", "acknowledged shutdown", "unconfirmed shutdown", "reconnect", "stop action ordering", "duplicate rescan guard", "rescan failure recovery", "rescan cancellation recovery", "toast dismissal integration", "bounded diagnostic integration"] : undefined });
     document.body.append(output);
     void fetch("/report", { method: "POST", body: output.textContent }).then(() => {
       if (passed) location.replace("/tests/toast_lifecycle_fixture.html");
@@ -1142,6 +1163,33 @@
     check(bulkCall.length === 1 && bulkCall[0].args.nodeIds.length === 2
       && calls.filter(call => call.command === "delete_item").length === singleDeletes, "Bulk delete was not one ID-only request");
     await waitFor(() => !selectionCount() && !button("Delete selected"), "Selection survived the bulk deletion");
+
+    // Archive: one review, then the backend copies, checks and deletes. Only
+    // the files it reports as archived leave the results.
+    await waitFor(() => searchRows().length >= 3, "Archive search results missing");
+    const archiveRows = searchRows().slice(0, 3);
+    const archiveLabels = archiveRows.map(row => row.querySelector('[aria-label^="Delete "]').getAttribute("aria-label"));
+    archiveRows.forEach(row => searchCheckbox(row).click());
+    await waitFor(() => selectionCount() === "3 files selected" && button("Archive selected"), "Archive selected missing");
+    const deletesBeforeArchive = calls.filter(call => call.command === "delete_items" || call.command === "delete_item").length;
+    button("Archive selected").click();
+    await waitFor(() => button("ARCHIVE 3 FILES"), "Archive review dialog missing");
+    const archiveDialog = document.querySelector("dialog[open]");
+    check(document.getElementById(archiveDialog.getAttribute("aria-labelledby"))?.textContent.trim() === "Archive 3 files?"
+      && archiveDialog.querySelectorAll('ul[aria-label="Files to archive"] li').length === 3, "Archive review is wrong");
+    check(!calls.some(call => call.command === "archive_files"), "Archive started before it was confirmed");
+    button("ARCHIVE 3 FILES").click();
+    await waitFor(() => releaseArchive && document.querySelector("dialog[open]")?.textContent.includes("Archiving 3 files")
+      && document.querySelector("dialog[open]").textContent.includes("Checking copies against the phone"), "Archive progress missing");
+    check(!button("Archive selected") && !button("Storage map"), "Actions stayed enabled during the archive");
+    releaseArchive();
+    await waitFor(() => !document.querySelector("dialog[open]")
+      && document.querySelector("#toast-container").textContent.includes("Archived 2 of 3 files")
+      && document.querySelector("#toast-container").textContent.includes("1 kept on the phone"), "Archive report missing");
+    await waitFor(() => archiveLabels.slice(0, 2).every(label => !document.querySelector(`[aria-label="${label}"]`))
+      && document.querySelector(`[aria-label="${archiveLabels[2]}"]`), "Archived rows did not refresh");
+    check(calls.filter(call => call.command === "delete_items" || call.command === "delete_item").length === deletesBeforeArchive,
+      "The frontend deleted archived files itself");
     button("Storage map").click();
     await waitFor(() => rows().length === 129, "Map missing after search");
 

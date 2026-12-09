@@ -2,10 +2,15 @@ import { useId, useLayoutEffect, useRef } from "react";
 import { IconNuke } from "./Icons";
 import { formatBytes } from "./formatBytes";
 
-/** Confirms one item, or reviews several before they are deleted together. */
-export function DeleteConfirmation({ items, trigger, onCancel, onConfirm }: {
+/**
+ * Confirms one item, or reviews several before they are deleted together. An
+ * archive review lists files to copy to this computer first; only files whose
+ * copy is checked are then deleted.
+ */
+export function DeleteConfirmation({ items, trigger, archive = false, onCancel, onConfirm }: {
   items: { path: string; size: number }[];
   trigger: HTMLButtonElement;
+  archive?: boolean;
   onCancel: () => void;
   onConfirm: () => void;
 }) {
@@ -15,7 +20,7 @@ export function DeleteConfirmation({ items, trigger, onCancel, onConfirm }: {
   const confirmRef = useRef<HTMLButtonElement>(null);
   const titleId = useId();
   const count = items.length.toLocaleString("en-US");
-  const many = items.length > 1;
+  const many = items.length > 1 || archive;
   const total = items.reduce((sum, item) => sum + item.size, 0);
   // One path stays a paragraph; a list needs a block that may hold one.
   const PathBox = many ? "div" : "p";
@@ -50,17 +55,19 @@ export function DeleteConfirmation({ items, trigger, onCancel, onConfirm }: {
         <IconNuke />
       </div>
       <h3 id={titleId} className="text-lg font-bold text-zinc-100">
-        {many ? `Delete ${count} items?` : "Delete Item?"}
+        {archive ? `Archive ${count} ${items.length === 1 ? "file" : "files"}?` : many ? `Delete ${count} items?` : "Delete Item?"}
       </h3>
     </div>
     <p id={descriptionId} className="text-sm text-zinc-400 mb-2 shrink-0">
-      {many
+      {archive
+        ? `You choose a folder on this computer. Each file is copied there, read back, and checked against the phone; only files whose copy matches are then deleted from the phone, freeing up to ${formatBytes(total)}. A file that fails any check stays on the phone, and an existing file on this computer is never replaced.`
+        : many
         ? `This permanently deletes these ${count} items and frees ${formatBytes(total)}. Deletion stops at the first item that fails.`
         : "Are you sure you want to permanently delete:"}
     </p>
     <PathBox ref={pathRef} tabIndex={0} className="min-h-0 overflow-y-auto focus-visible:outline-2 focus-visible:outline-accent-400 text-sm font-mono text-zinc-300 bg-zinc-950 p-2 rounded-lg whitespace-break-spaces break-all border border-zinc-800 mb-6">
       {many
-        ? <ul aria-label="Items to delete" className="space-y-1">
+        ? <ul aria-label={archive ? "Files to archive" : "Items to delete"} className="space-y-1">
           {items.map(item => <li key={item.path}>{item.path} <span className="text-zinc-500">({formatBytes(item.size)})</span></li>)}
         </ul>
         : items[0]?.path}
@@ -71,8 +78,8 @@ export function DeleteConfirmation({ items, trigger, onCancel, onConfirm }: {
         Cancel
       </button>
       <button ref={confirmRef} type="button" onClick={onConfirm}
-        className="px-4 py-2 rounded-lg text-sm font-bold bg-red-600 hover:bg-red-500 text-white transition-colors shadow-lg shadow-red-500/20">
-        {many ? `NUKE ${count} ITEMS` : "NUKE IT"}
+        className={`px-4 py-2 rounded-lg text-sm font-bold text-white transition-colors shadow-lg ${archive ? "bg-accent-600 hover:bg-accent-500 shadow-accent-500/20" : "bg-red-600 hover:bg-red-500 shadow-red-500/20"}`}>
+        {archive ? `ARCHIVE ${count} ${items.length === 1 ? "FILE" : "FILES"}` : many ? `NUKE ${count} ITEMS` : "NUKE IT"}
       </button>
     </div>
   </dialog>;

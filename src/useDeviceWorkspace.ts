@@ -1,6 +1,6 @@
 import { useState, useCallback, useEffect, useRef } from "react";
 import { invoke, Channel } from "@tauri-apps/api/core";
-import { deleteScanNode, deleteScanNodes, getScanNode, exportScanFile, exportScanFiles, cancelExport, findDuplicates, MAX_BULK_DELETE, MAX_BULK_EXPORT } from "./scanIpc";
+import { deleteScanNode, deleteScanNodes, getScanNode, exportScanFile, exportScanFiles, cancelExport, findDuplicates, archiveScanFiles, MAX_BULK_DELETE, MAX_BULK_EXPORT } from "./scanIpc";
 import { parseDuplicateProgress } from "./duplicateResults";
 import type { DuplicatePage, DuplicateProgress } from "./duplicateResults";
 import { confirmDaemonShutdown, stopDaemon } from "./daemonIpc";
@@ -32,6 +32,8 @@ export type WorkspacePhase = "scanning" | "result" | "ending";
 export interface DeleteReview extends ScanScope {
   items: NodeDetail[];
   trigger: HTMLButtonElement;
+  /** Save, check and only then delete each file, instead of deleting at once. */
+  archive?: boolean;
 }
 
 /** What the tab strip shows for a workspace it does not render. */
@@ -172,32 +174,37 @@ export function useDeviceWorkspace(
 
   // Resolve confirmation details separately; destructive IPC accepts only IDs.
   // Several IDs come from a selection, such as checked search results.
-  const handleNuke = useCallback(async (nodeIds: number | number[], trigger: HTMLButtonElement) => {
+  const review = useCallback(async (nodeIds: number | number[], trigger: HTMLButtonElement, archive: boolean) => {
     const scope = snapshot.current;
     const ids = Array.isArray(nodeIds) ? nodeIds : [nodeIds];
     if (!scope || scope.read_only || actionPending.current || ids.length === 0) return;
-    if (ids.length > MAX_BULK_DELETE) {
-      toast(`Select at most ${MAX_BULK_DELETE.toLocaleString("en-US")} items to delete at once.`, "info");
+    const limit = archive ? Math.min(MAX_BULK_DELETE, MAX_BULK_EXPORT) : MAX_BULK_DELETE;
+    if (ids.length > limit) {
+      toast(`Select at most ${limit.toLocaleString("en-US")} ${archive ? "files to archive" : "items to delete"} at once.`, "info");
       return;
     }
     const request = ++confirmationRequest.current;
     try {
       const items = await Promise.all(ids.map(id => getScanNode(scope, id)));
       if (request === confirmationRequest.current && activeRef.current && !actionPending.current
-        && sameScan(snapshot.current, scope) && items.every(item => item.node.can_delete)) {
+        && sameScan(snapshot.current, scope) && items.every(item => item.node.can_delete)
+        && (!archive || items.every(item => item.node.type === "file"))) {
         const { serial, generation, revision } = scope;
-        setConfirmDelete({ serial, generation, revision, items, trigger });
+        setConfirmDelete({ serial, generation, revision, items, trigger, ...(archive ? { archive } : {}) });
       }
     } catch (err) {
       if (request === confirmationRequest.current && sameScan(snapshot.current, scope)) toast(String(err), "error");
     }
   }, [toast]);
+  const handleNuke = useCallback((nodeIds: number | number[], trigger: HTMLButtonElement) => review(nodeIds, trigger, false), [review]);
+  /** Reviews files to copy to this computer and then free on the phone. */
+  const handleArchive = useCallback((nodeIds: number[], trigger: HTMLButtonElement) => review(nodeIds, trigger, true), [review]);
 
   const executeDelete = useCallback(async () => {
     const target = confirmDelete;
     confirmationRequest.current += 1;
     setConfirmDelete(null);
-    if (!target || actionPending.current || !sameScan(snapshot.current, target)) return;
+    if (!target || target.archive || actionPending.current || !sameScan(snapshot.current, target)) return;
     actionPending.current = true;
     setBusy(true);
     const [first] = target.items;
@@ -242,7 +249,7 @@ export function useDeviceWorkspace(
   // the transfer is read-only, unlike deletion.
   const [exportState, setExportState] = useState<{
     exportId: string; name: string; size: number; stage: ExportStage; bytesCopied: number; totalBytes: number;
-    count: number; item?: number;
+    count: number; item?: number; archive?: boolean;
   } | null>(null);
   const [exportCancelling, setExportCancelling] = useState(false);
   const exportActive = useRef<string | null>(null);
@@ -337,6 +344,80 @@ export function useDeviceWorkspace(
     );
   }, [runExport, toast, log]);
 
+  // ── Archive ─────────────────────────────────────────────────────────────
+  // Copies reviewed files into a chosen folder, then deletes from the phone
+  // only those whose copy reads back and matches the phone's own hash. The
+  // backend decides what is deleted; this only shows progress and the report.
+  const executeArchive = useCallback(async () => {
+    const target = confirmDelete;
+    confirmationRequest.current += 1;
+    setConfirmDelete(null);
+    if (!target?.archive || actionPending.current || !sameScan(snapshot.current, target)) return;
+    actionPending.current = true;
+    setBusy(true);
+    const archiveId = crypto.randomUUID();
+    exportActive.current = archiveId;
+    setExportCancelling(false);
+    const count = target.items.length;
+    const size = target.items.reduce((sum, item) => sum + item.node.size, 0);
+    const name = `${count.toLocaleString("en-US")} ${count === 1 ? "file" : "files"}`;
+    setExportState({ exportId: archiveId, name, size, count, archive: true, stage: "transferring", bytesCopied: 0, totalBytes: size });
+    log(`[ARCHIVE] Archiving ${name} (${formatBytes(size)})...`);
+    const onProgress = new Channel<unknown>();
+    onProgress.onmessage = progress => {
+      const parsed = parseExportProgress(progress, archiveId);
+      if (exportActive.current === archiveId && parsed) {
+        setExportState(prev => prev && prev.exportId === archiveId
+          ? { ...prev, stage: parsed.stage, bytesCopied: parsed.bytesCopied, totalBytes: parsed.totalBytes, item: parsed.item }
+          : prev);
+      }
+      void invoke("acknowledge_export_progress", { exportId: archiveId }).catch(() => {});
+    };
+    let ended = false;
+    try {
+      const result = await archiveScanFiles(target, target.items.map(item => item.node.id), archiveId, onProgress);
+      if (exportActive.current !== archiveId || !sameScan(snapshot.current, target)) return;
+      for (const file of result.archived) {
+        log(`[ARCHIVE] Saved ${file.path} — ${formatBytes(file.size)} · sha256 ${file.sha256.slice(0, 16)}… matches the phone; deleted ${file.source}`);
+      }
+      for (const file of result.kept) {
+        log(`[ARCHIVE] Kept ${file.source} on the phone: ${file.reason}${file.copy ? ` (a copy is at ${file.copy})` : ""}`);
+      }
+      if (result.summary) {
+        snapshot.current = result.summary;
+        setScanData(result.summary);
+      }
+      const archived = result.archived.length;
+      const kept = result.kept.length;
+      const message = archived === 0
+        ? `Nothing archived; ${kept.toLocaleString("en-US")} ${kept === 1 ? "file stays" : "files stay"} on the phone`
+        : `Archived ${archived.toLocaleString("en-US")} of ${count.toLocaleString("en-US")} files to ${result.folder}, freeing ${formatBytes(result.removed.size)}`
+          + (kept ? ` · ${kept.toLocaleString("en-US")} kept on the phone` : "");
+      toast(result.stopped && !result.cancelled ? `${message}. Stopped: ${result.stopped}` : message,
+        kept === 0 ? "success" : result.cancelled ? "info" : "error");
+      log(`[ARCHIVE] ${message}${result.stopped ? `. Stopped: ${result.stopped}` : ""}`);
+      if (result.caveat) toast(result.caveat, "info");
+      if (result.scanLost) {
+        ended = true;
+        await end(`Archive stopped while deleting: ${result.stopped ?? "unknown error"}. Reconnect and rescan before continuing.`);
+      }
+    } catch (err: unknown) {
+      if (exportActive.current !== archiveId || !sameScan(snapshot.current, target)) return;
+      const message = errorText(err);
+      const cancelled = message === "Archive cancelled";
+      toast(message, cancelled ? "info" : "error");
+      log(cancelled ? "[ARCHIVE] Cancelled; nothing was deleted." : `[ERROR] Archive failed before deleting anything: ${message}`);
+    } finally {
+      if (exportActive.current === archiveId) {
+        exportActive.current = null;
+        setExportState(null);
+        setExportCancelling(false);
+      }
+      if (!ended) actionPending.current = false;
+      setBusy(false);
+    }
+  }, [confirmDelete, toast, log, end]);
+
   const handleCancelExport = useCallback(async () => {
     const exportId = exportActive.current;
     if (!exportId) return;
@@ -419,8 +500,8 @@ export function useDeviceWorkspace(
 
   return {
     phase, statusText, scanData, busy, status, scanProgress, cancelScan, cancelling,
-    confirmDelete, handleRescan, handleDisconnect, handleNuke, executeDelete, cancelDelete,
+    confirmDelete, handleRescan, handleDisconnect, handleNuke, handleArchive, executeDelete, cancelDelete,
     exportState, exportCancelling, handleExport, handleExportMany, handleCancelExport,
-    duplicateCheck, handleFindDuplicates, handleCancelDuplicates,
+    duplicateCheck, handleFindDuplicates, handleCancelDuplicates, executeArchive,
   };
 }
