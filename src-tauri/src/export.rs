@@ -21,8 +21,11 @@ use std::time::{Duration, Instant};
 
 const EXPORT_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// No payload byte for this long means the device went away mid-transfer.
+/// This and Cancel are the only limits on the payload: a transfer that keeps
+/// receiving data runs as long as the file needs, however slow the link.
 const EXPORT_IDLE_TIMEOUT: Duration = Duration::from_secs(15);
-const EXPORT_TOTAL_TIMEOUT: Duration = Duration::from_secs(600);
+/// The short header line must arrive whole within this time.
+const EXPORT_HEADER_TIMEOUT: Duration = Duration::from_secs(600);
 const EXPORT_CHUNK_BYTES: usize = 64 * 1024;
 /// The header line is small; anything longer is a protocol violation.
 const MAX_EXPORT_HEADER_BYTES: usize = 4 * 1024;
@@ -194,7 +197,8 @@ fn progress_stage(
 }
 
 /// Receive the newline-terminated header line under the idle timeout.
-fn read_header(stream: &mut TcpStream, deadline: Instant) -> Result<ReadHeader, String> {
+fn read_header(stream: &mut TcpStream, idle: Duration) -> Result<ReadHeader, String> {
+    let deadline = Instant::now() + EXPORT_HEADER_TIMEOUT;
     let mut line = Vec::new();
     let mut byte = [0_u8; 1];
     loop {
@@ -202,7 +206,7 @@ fn read_header(stream: &mut TcpStream, deadline: Instant) -> Result<ReadHeader, 
             return Err("Device connection lost. Reconnect and retry.".into());
         }
         stream
-            .set_read_timeout(Some(EXPORT_IDLE_TIMEOUT))
+            .set_read_timeout(Some(idle))
             .map_err(|e| e.to_string())?;
         match stream.read(&mut byte) {
             Ok(0) => return Err("Device connection lost. Reconnect and retry.".into()),
@@ -259,8 +263,8 @@ fn read_daemon_file(
     progress_pending: &AtomicBool,
     send: ProgressSink<'_>,
     export_id: &str,
+    idle: Duration,
 ) -> Result<String, String> {
-    let deadline = Instant::now() + EXPORT_TOTAL_TIMEOUT;
     if cancelled.load(Ordering::SeqCst) {
         return Err("Export cancelled".into());
     }
@@ -284,7 +288,7 @@ fn read_daemon_file(
     stream
         .write_all(payload.as_bytes())
         .map_err(|_| "Device connection lost. Reconnect and retry.".to_string())?;
-    let header = read_header(&mut stream, deadline)?;
+    let header = read_header(&mut stream, idle)?;
     if header.status != "ok" {
         return Err(map_read_error(&header));
     }
@@ -303,11 +307,8 @@ fn read_daemon_file(
     let mut copied = 0_u64;
     let mut buffer = vec![0_u8; EXPORT_CHUNK_BYTES];
     while copied < size {
-        if Instant::now() >= deadline {
-            return Err("Export timed out. Reconnect and retry.".into());
-        }
         stream
-            .set_read_timeout(Some(EXPORT_IDLE_TIMEOUT))
+            .set_read_timeout(Some(idle))
             .map_err(|e| e.to_string())?;
         let want = usize::try_from(size - copied)
             .unwrap_or(EXPORT_CHUNK_BYTES)
@@ -526,6 +527,7 @@ pub(crate) fn run_export(
         progress_pending,
         send,
         export_id,
+        EXPORT_IDLE_TIMEOUT,
     )?;
     file.sync_all()
         .map_err(|e| format!("Cannot finalize the export staging file: {e}"))?;
@@ -792,6 +794,19 @@ mod tests {
                     // the receiving side sees the unfulfilled promise.
                     let _ = stream.write_all(&payload[..payload.len() - 3]);
                 }
+                "slow" => {
+                    let size = payload.len() as u64;
+                    let _ = stream.write_all(
+                        format!("{{\"status\":\"ok\",\"size\":{size},\"uid\":2000,\"read_only\":false}}\n")
+                            .as_bytes(),
+                    );
+                    // Each piece arrives well inside the 200 ms idle limit,
+                    // but the whole transfer takes many idle periods.
+                    for piece in payload.chunks(payload.len().div_ceil(12)) {
+                        std::thread::sleep(Duration::from_millis(100));
+                        let _ = stream.write_all(piece);
+                    }
+                }
                 "stall" => {
                     let size = payload.len() as u64;
                     let _ = stream.write_all(
@@ -822,6 +837,15 @@ mod tests {
         expected: u64,
         read_only: bool,
     ) -> Result<String, String> {
+        run_transfer_with_idle(address, expected, read_only, EXPORT_IDLE_TIMEOUT)
+    }
+
+    fn run_transfer_with_idle(
+        address: std::net::SocketAddr,
+        expected: u64,
+        read_only: bool,
+        idle: Duration,
+    ) -> Result<String, String> {
         let directory = temp_dir("transfer");
         let part = directory.join(".part");
         let mut file = std::fs::OpenOptions::new()
@@ -842,6 +866,7 @@ mod tests {
             &pending,
             &progress,
             "export-test-1",
+            idle,
         );
         std::fs::remove_dir_all(directory).unwrap();
         result
@@ -855,6 +880,25 @@ mod tests {
         let mut expected = Sha256::new();
         expected.update(&payload);
         assert_eq!(digest, format!("{:x}", expected.finalize()));
+    }
+
+    #[test]
+    fn only_an_idle_link_ends_a_transfer_however_long_it_runs() {
+        let idle = Duration::from_millis(200);
+        let payload: Vec<u8> = (0..12_000_u32).map(|i| (i % 251) as u8).collect();
+        let started = Instant::now();
+        let digest = run_transfer_with_idle(fake_daemon("slow", payload.clone()), 12_000, false, idle)
+            .unwrap();
+        assert!(started.elapsed() >= idle * 5, "the transfer was not slow: {:?}", started.elapsed());
+        let mut expected = Sha256::new();
+        expected.update(&payload);
+        assert_eq!(digest, format!("{:x}", expected.finalize()));
+
+        let started = Instant::now();
+        let stalled = run_transfer_with_idle(fake_daemon("stall", b"payload".to_vec()), 7, false, idle)
+            .unwrap_err();
+        assert!(stalled.contains("Device connection lost"), "{stalled}");
+        assert!(started.elapsed() < Duration::from_secs(5), "a stall outlived the idle limit");
     }
 
     #[test]
@@ -910,6 +954,7 @@ mod tests {
                     &pending,
                     &progress,
                     "export-cancel-1",
+                    EXPORT_IDLE_TIMEOUT,
                 )
             }
         });
