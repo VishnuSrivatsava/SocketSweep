@@ -12,7 +12,9 @@ function lint(source) {
     "--format", "json", "--max-warnings", "0",
   ], {
     cwd: fileURLToPath(new URL("../", import.meta.url)),
-    input: source, encoding: "utf8", timeout: 15000,
+    // A cold ESLint start with the TypeScript parser took over 15 s on the
+    // Windows ARM runner (#280). Two minutes still stops a real hang.
+    input: source, encoding: "utf8", timeout: 120_000,
   });
   assert.ifError(result.error);
   assert.notEqual(result.status, 2, result.stderr);
