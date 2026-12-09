@@ -37,7 +37,7 @@ export function ExportDialog({ name, size, count = 1, item, stage, bytesCopied, 
     onCancel={event => { event.preventDefault(); onCancel(); }}
     className="m-auto bg-zinc-900 text-zinc-100 border border-zinc-800 rounded-2xl p-6 max-w-sm w-[calc(100%-2rem)] shadow-2xl backdrop:bg-black/60 backdrop:backdrop-blur-sm open:flex flex-col">
     <h3 id={titleId} className="text-lg font-bold text-zinc-100 mb-1">{bulk ? `Saving ${count.toLocaleString("en-US")} files…` : "Saving file…"}</h3>
-    <p className="text-sm text-zinc-300 font-mono break-all mb-3">{name}</p>
+    {!bulk && <p className="text-sm text-zinc-300 font-mono break-all mb-3">{name}</p>}
     <p id={descriptionId} role="status" aria-live="polite" className="text-xs text-zinc-400 mb-2">
       {cancelling ? "Cancelling…" : status}
     </p>
