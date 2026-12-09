@@ -29,6 +29,8 @@ serial, so a second session for a hardware serial that is already connected is
 refused. Phones that report an empty, overlong or control-character
 `ro.serialno` skip this check rather than being refused. Quitting the app ends
 all sessions concurrently; each cleanup keeps its own time budget.
+In the window, each session is one tab; see
+[several phones](device-selection.md#several-phones).
 
 Sessions belong to the app, not to its window. On macOS, if the window's page
 process crashes, the app reloads the page instead of leaving a blank window.
