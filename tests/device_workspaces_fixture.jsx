@@ -82,14 +82,22 @@ const fail = (serial, message) => {
 };
 
 let callbackId = 0;
+const callbacks = new Map();
+// Sends one scan-progress message on a phone's held scan channel.
+const progress = (serial, files) => {
+  const { channel, scanId, sent } = phones[serial].progress;
+  phones[serial].progress.sent++;
+  callbacks.get(channel)({ index: sent, message: { scan_id: scanId, files, directories: 3, total_size: 4096, recent_names: [`${phones[serial].prefix}-recent`] } });
+};
 window.__TAURI_INTERNALS__ = {
-  transformCallback: () => ++callbackId,
+  transformCallback: callback => { callbacks.set(++callbackId, callback); return callbackId; },
   unregisterCallback: () => {},
   invoke: async (command, args = {}) => {
     calls.push({ command, args });
     if (command === "list_devices") { await pause(30); return devices; }
     if (command === "watch_devices") return null;
     if (command === "check_adb") return "Mock ADB";
+    if (command === "acknowledge_scan_progress") return null;
     if (command === "adopt_sessions") {
       // Like Rust: the previous window's scans are cancelled. A reloaded page
       // never hears back, so the held reply is dropped rather than settled.
@@ -114,6 +122,7 @@ window.__TAURI_INTERNALS__ = {
     if (command === "run_scan") {
       p.scanned = false;
       p.scanRoot = args.path;
+      p.progress = { channel: args.onProgress.id, scanId: args.scanId, sent: 0 };
       if (!p.hold) return finishScan(args.serial);
       p.hold = false;
       return new Promise((resolve, reject) => { p.held = { resolve, reject }; });
@@ -162,7 +171,7 @@ const connect = async serial => {
 let root = createRoot(document.getElementById("root"));
 const report = async (passed, error) => {
   await fetch("/report", { method: "POST", body: JSON.stringify({ fixture: "device-workspaces", passed, error, ipc_calls: calls.length,
-    checks: passed ? ["one scan per workspace under StrictMode", "tab per phone with scanning status", "connected phone blocked in setup",
+    checks: passed ? ["one scan per workspace under StrictMode", "tab per phone with scanning status", "concurrent scans with per-tab progress", "connected phone blocked in setup",
       "same-model tab labels", "background scan completion", "hidden workspaces inert", "zoom, paging and scroll kept across tabs",
       "no refetch on tab switch", "tabs locked during confirmation", "delete failure ends only its phone", "background failure keeps the current tab",
       "setup failure badge", "device-labelled toasts and serial-tagged logs", "reload adopts finished and scanning phones",
@@ -197,6 +206,12 @@ void (async () => {
   await connect(B);
   check(selected(tab(B)) && shown(B) && !shown(A), "Second phone's tab was not selected");
   check(tab(A).textContent === "Pixel 8 · …AAAA" && tab(B).textContent === "Pixel 8 · …BBBB", "Same-model tabs are ambiguous");
+  // Both scans run at once; each tab shows only its own progress.
+  progress(A, 1111);
+  progress(B, 2222);
+  await waitFor(() => panel(A).textContent.includes("1,111 files") && panel(B).textContent.includes("2,222 files"), "Scan progress did not reach its tab");
+  check(!panel(A).textContent.includes("2,222") && !panel(B).textContent.includes("1,111")
+    && panel(A).textContent.includes("a-recent") && !panel(B).textContent.includes("a-recent"), "Scan progress crossed tabs");
   release(B);
   await waitFor(() => rowsIn(panel(B)).length === 129, "B's results did not render");
   check(rowsIn(panel(B)).some(row => row.textContent.includes("b-file-0")), "B shows another phone's files");
