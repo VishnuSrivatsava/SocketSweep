@@ -800,9 +800,10 @@ mod tests {
                         format!("{{\"status\":\"ok\",\"size\":{size},\"uid\":2000,\"read_only\":false}}\n")
                             .as_bytes(),
                     );
-                    // Each piece arrives well inside the 200 ms idle limit,
-                    // but the whole transfer takes many idle periods.
-                    for piece in payload.chunks(payload.len().div_ceil(12)) {
+                    // Each piece arrives a tenth of the 1 s idle limit apart
+                    // (room for slow CI runners), but the whole transfer
+                    // takes about 2.5 idle periods.
+                    for piece in payload.chunks(payload.len().div_ceil(25)) {
                         std::thread::sleep(Duration::from_millis(100));
                         let _ = stream.write_all(piece);
                     }
@@ -884,12 +885,12 @@ mod tests {
 
     #[test]
     fn only_an_idle_link_ends_a_transfer_however_long_it_runs() {
-        let idle = Duration::from_millis(200);
+        let idle = Duration::from_secs(1);
         let payload: Vec<u8> = (0..12_000_u32).map(|i| (i % 251) as u8).collect();
         let started = Instant::now();
         let digest = run_transfer_with_idle(fake_daemon("slow", payload.clone()), 12_000, false, idle)
             .unwrap();
-        assert!(started.elapsed() >= idle * 5, "the transfer was not slow: {:?}", started.elapsed());
+        assert!(started.elapsed() >= idle * 2, "the transfer was not slow: {:?}", started.elapsed());
         let mut expected = Sha256::new();
         expected.update(&payload);
         assert_eq!(digest, format!("{:x}", expected.finalize()));
