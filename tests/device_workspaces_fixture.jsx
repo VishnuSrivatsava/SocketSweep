@@ -250,7 +250,8 @@ void (async () => {
   phones[B].failDelete = true;
   panel(B).querySelector('[aria-label="Delete b-file-0"]').click();
   await waitFor(() => panel(B).querySelector("dialog[open]"), "B's confirmation did not open");
-  check(setupTab().disabled && tab(A).disabled && !tab(B).disabled, "Tabs stayed switchable during a confirmation");
+  // The lock reaches the tab strip one render after the dialog opens.
+  await waitFor(() => setupTab().disabled && tab(A).disabled && !tab(B).disabled, "Tabs stayed switchable during a confirmation");
   buttonIn(panel(B), "NUKE IT").click();
   await waitFor(() => !tab(B) && !panel(B) && setupReady(), "B's failed delete did not return to setup");
   check($("#last-scan-error")?.textContent.includes("The last scan on Pixel 8 · …BBBB did not finish")
@@ -284,7 +285,10 @@ void (async () => {
   setupTab().click();
   await waitFor(setupReady, "Setup did not return before the reload");
   phones[B].hold = true;
+  const scansOfB = count("run_scan", B);
   await connect(B);
+  // The tab opens before its scan starts; reload only once B is scanning.
+  await waitFor(() => count("run_scan", B) > scansOfB, "B's scan did not start before the reload");
   const beforeReload = calls.length;
   root.unmount();
   root = createRoot(document.getElementById("root"));
