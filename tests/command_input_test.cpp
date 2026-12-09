@@ -153,12 +153,62 @@ static void deadline() {
     require(receive_calls == 0, "read attempted after timeout");
 }
 
+// Admits a connection as the accept loop does, then serves its command.
+static void serve(int fd) {
+    AuthReader reader;
+    auto state = AuthReader::State::Waiting;
+    while ((state = reader.step(fd)) == AuthReader::State::Waiting) {}
+    if (state == AuthReader::State::Accepted) handle_client(fd);
+    else reject_authentication(fd);
+}
+
+static void auth_reader() {
+    g_session_token = std::string(64, 'a');
+    using State = AuthReader::State;
+    {   // A line split across reads waits, then accepts, leaving the command.
+        Sockets sockets;
+        AuthReader reader;
+        require(reader.step(sockets.reader.get()) == State::Waiting, "an empty socket did not wait");
+        sockets.write(auth.substr(0, 10));
+        require(reader.step(sockets.reader.get()) == State::Waiting, "a partial AUTH line did not wait");
+        sockets.write(auth.substr(10) + "\nPING\n");
+        require(reader.step(sockets.reader.get()) == State::Accepted, "a split AUTH line was refused");
+        std::string line;
+        require(recv_line(sockets.reader.get(), line) && line == "PING", "the command did not stay in the socket");
+    }
+    for (const auto& bad : {std::string("AUTH ") + std::string(64, 'b') + "\n", auth + "x\n", auth.substr(0, 20) + "\n",
+                            std::string("AUTH \r") + std::string(63, 'a') + "\n", auth + std::string("\0", 1) + "\n",
+                            std::string(cfg::MAX_COMMAND_BYTES, 'x') + "\n"}) {
+        Sockets sockets;
+        AuthReader reader;
+        sockets.write(bad);
+        auto state = State::Waiting;
+        while ((state = reader.step(sockets.reader.get())) == State::Waiting) {}
+        require(state == State::Rejected, "a wrong AUTH line was accepted");
+    }
+    {   // An over-long line is refused once it passes the command limit, and
+        // a peer that closes before its newline is refused.
+        Sockets sockets;
+        AuthReader reader;
+        sockets.write(std::string(cfg::MAX_COMMAND_BYTES + 1, 'x'));
+        auto state = State::Waiting;
+        while ((state = reader.step(sockets.reader.get())) == State::Waiting) {}
+        require(state == State::Rejected, "an endless line was not refused");
+        Sockets closing;
+        AuthReader early;
+        closing.write(auth.substr(0, 10));
+        closing.writer.reset(-1);
+        require(early.step(closing.reader.get()) == State::Rejected, "a closed partial line was not refused");
+    }
+    require(same_secret("abc", "abc") && !same_secret("abc", "abd") && !same_secret("abc", "ab"), "secret comparison");
+}
+
 static void dispatch() {
     g_session_token = std::string(64, 'a');
     for (const auto& request : {auth + "\nPING\nSHUTDOWN\n", std::string("AUTH wrong\nSHUTDOWN\n")}) {
         Sockets sockets;
         sockets.write(request);
-        handle_client(sockets.reader.get());
+        serve(sockets.reader.get());
         require(g_running == 1, "extra or unauthenticated command was dispatched");
         char response[512];
         const auto n = ::recv(sockets.writer.get(), response, sizeof(response), MSG_DONTWAIT);
@@ -179,7 +229,7 @@ static void stream_extra() {
         require(g_scan_root.open(root), "previous root fixture setup failed");
         Sockets sockets;
         sockets.write(auth + "\nSCAN_STREAM " + root + "\n" + extra);
-        handle_client(sockets.reader.get());
+        serve(sockets.reader.get());
         require(g_running == 1 && g_scan_root.fd.get() < 0, "extra stream enabled dispatch or deletion");
         char byte;
         const auto n = ::recv(sockets.writer.get(), &byte, 1, MSG_DONTWAIT);
@@ -215,6 +265,7 @@ int main(int argc, char** argv) {
     else if (name == "interruptions") interruptions();
     else if (name == "deadline") deadline();
     else if (name == "dispatch") dispatch();
+    else if (name == "auth_reader") auth_reader();
     else if (name == "stream_extra") stream_extra();
     else if (name == "benchmark" && argc == 4) benchmark(std::atoi(argv[2]), static_cast<size_t>(std::atoi(argv[3])));
     else require(false, "unknown case");
