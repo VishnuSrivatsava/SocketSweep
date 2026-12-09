@@ -199,8 +199,8 @@ fn main() {
     let index_ms = indexing_started.elapsed().as_secs_f64() * 1000.0;
     let queries_started = std::time::Instant::now();
     let summary = store.summary_json().unwrap();
-    let root = store.view_json(&generation, 0, 0, None).unwrap();
-    let page = store.view_json(&generation, 0, folder_id, None).unwrap();
+    let root = store.view_json_with(&generation, 0, 0, None, Default::default()).unwrap();
+    let page = store.view_json_with(&generation, 0, folder_id, None, Default::default()).unwrap();
     let ipc_query_ms = queries_started.elapsed().as_secs_f64() * 1000.0;
     let payload = format!("[{summary},{root},{page}]");
     std::fs::File::create(&args[2]).unwrap().write_all(payload.as_bytes()).unwrap();
