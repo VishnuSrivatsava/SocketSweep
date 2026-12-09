@@ -8,6 +8,8 @@ export interface ScanNode {
   counted: boolean;
   child_count: number;
   can_delete: boolean;
+  /** Seconds since the epoch: a file's modification time, or the newest inside a folder. */
+  modified?: number | null;
 }
 export interface ScanResponse {
   status: string;
@@ -41,6 +43,8 @@ export interface ScanView {
   path: string;
   breadcrumbs: { id: number; name: string }[];
   children: ScanNode[];
+  /** Children passing the view's filter, across all pages. */
+  matching: number;
   previous_cursor: PageCursor | null;
   next_cursor: PageCursor | null;
   chart: { node_id: number | null; name: string; size: number }[];
@@ -92,8 +96,12 @@ export function parseScanProgress(value: unknown, scanId: string): ScanProgress 
 type NodeContext = Pick<ScanResponse, "root_path" | "read_only" | "total_size">;
 const invalidNode = () => new Error("Scan node response does not match this scan");
 
+/** JavaScript dates reach ±8.64e15 ms; the backend never sends a time beyond that. */
+const isTime = (value: unknown) => value === undefined || value === null
+  || (typeof value === "number" && Number.isSafeInteger(value) && Math.abs(value) <= 8_640_000_000_000);
+
 function isScanNode(node: unknown): node is ScanNode {
-  return isRecord(node) && isU32(node.id) && typeof node.name === "string"
+  return isRecord(node) && isU32(node.id) && typeof node.name === "string" && isTime(node.modified)
     && (node.parent_id === null || isU32(node.parent_id)) && isCount(node.size)
     && isCount(node.child_count) && typeof node.counted === "boolean" && typeof node.can_delete === "boolean"
     && (node.type === "directory" || (node.type === "file" && node.child_count === 0))
@@ -110,6 +118,8 @@ export function parseScanView(raw: string, scope: ScanScope, nodeId: number): Sc
     || !Array.isArray(data.children) || data.children.length > 128
     || !data.children.every(child => isScanNode(child) && child.parent_id === nodeId)
     || new Set(data.children.map(child => child.id)).size !== data.children.length
+    || (data.matching !== undefined && (!isCount(data.matching) || data.matching > data.node.child_count
+      || data.matching < data.children.length))
     || !validCursor(data.previous_cursor, "previous", data.children[0]?.id)
     || !validCursor(data.next_cursor, "next", data.children[data.children.length - 1]?.id)
     || !Array.isArray(data.breadcrumbs)
@@ -119,7 +129,7 @@ export function parseScanView(raw: string, scope: ScanScope, nodeId: number): Sc
       && typeof tile.name === "string" && isCount(tile.size))) {
     throw new Error("Scan query returned an unexpected view");
   }
-  return data as unknown as ScanView;
+  return { ...data, matching: data.matching ?? data.node.child_count } as unknown as ScanView;
 }
 
 /** Shared node/path contract; contextual actions still require their own scope. */
@@ -202,8 +212,10 @@ export function parseNodeDetail(raw: string, expected: ScanScope & NodeContext, 
 export function sameScan(a: ScanScope | null, b: ScanScope): boolean {
   return a?.serial === b.serial && a.generation === b.generation && a.revision === b.revision;
 }
-export function viewKey(scope: ScanScope, nodeId: number, cursor: PageCursor | null): string {
-  return JSON.stringify([scope.serial, scope.generation, scope.revision, nodeId, cursor?.direction, cursor?.node_id]);
+export function viewKey(scope: ScanScope, nodeId: number, cursor: PageCursor | null,
+  options: { sort: string; olderThanDays: number | null } = { sort: "size", olderThanDays: null }): string {
+  return JSON.stringify([scope.serial, scope.generation, scope.revision, nodeId, cursor?.direction, cursor?.node_id,
+    options.sort, options.olderThanDays]);
 }
 export interface ViewState {
   request: number;

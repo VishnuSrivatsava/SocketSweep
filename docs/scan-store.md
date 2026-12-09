@@ -15,6 +15,21 @@ previous/next cursors. Directory indexes sort by size descending, name, then
 stable ID. Cursor seeks use `BTreeSet` ranges instead of walking earlier pages.
 All entries remain reachable; there is no silent 500-entry cutoff.
 
+An optional `options` object changes the list, not the chart: `sort` is `size`
+(the stored order), `name` (case-insensitive, then exact name and ID) or `date`
+(newest first by the newest time inside, unknown times last), and
+`older_than_days` (1–36,500) keeps only entries with nothing modified in that
+many days before the scan was indexed. Measuring from the scan, not the current
+clock, keeps a snapshot's pages stable. A folder counts by the newest time
+inside it, so a folder with one recent file is not old; entries with no known
+time never match. Other orders are built per page request from that folder's
+live children (O(n log n) for n children), and a cursor naming an entry the
+filter hides is refused. Each page reports `matching`, the filtered child count.
+Every node summary carries `modified`: a file's time, or the newest inside a
+folder, or null. The chosen sort and age filter are saved in `localStorage`
+(`socketsweep.fileView.v1`) and validated on load; anything unexpected falls back
+to size order with no filter.
+
 The SVG chart contains the largest 64 positive children plus an exact **Other**
 remainder. Other has no node ID and cannot zoom or delete.
 

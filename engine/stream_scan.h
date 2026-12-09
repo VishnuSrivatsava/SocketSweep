@@ -84,7 +84,12 @@ class Pool {
             struct stat info{};
             const char* kind = "other";
             bool counted = false;
-            if (::fstatat(::dirfd(listing), name.c_str(), &info, AT_SYMLINK_NOFOLLOW) != 0) {
+            const bool stated = ::fstatat(::dirfd(listing), name.c_str(), &info, AT_SYMLINK_NOFOLLOW) == 0;
+            if (stated) {
+                node.mtime = static_cast<int64_t>(info.st_mtime);
+                node.has_mtime = true;
+            }
+            if (!stated) {
                 ++stats.errors;
             } else if (S_ISLNK(info.st_mode)) {
                 continue;
@@ -201,6 +206,7 @@ static void handle(int fd, std::string root, bool report_directory_errors) {
         FileNode node;
         node.name = name; node.path = root; node.is_dir = true;
         node.device = pending.identity.st_dev; node.inode = pending.identity.st_ino;
+        node.mtime = static_cast<int64_t>(pending.identity.st_mtime); node.has_mtime = true;
         uint64_t id = 0;
         if (!output.entry(node, 0, "directory", true, id)) return;
         Pool pool(pending, output, std::move(node));

@@ -73,7 +73,7 @@ fn main() {
 ''')
     stream = work / "fixture.stream"
     with stream.open("wb") as output:
-        frame(output, "started", {"stream_version": 1, "root": "/fixture", "read_only": False})
+        frame(output, "started", {"stream_version": 2, "root": "/fixture", "read_only": False})
         directories = [{"id": 0, "parent": None, "name": "fixture", "kind": "directory", "size": 0, "counted": True}]
         directories += [{"id": i + 1, "parent": 0, "name": f"folder-{i:02}", "kind": "directory", "size": 0, "counted": True} for i in range(DIRS)]
         frame(output, "entries", {"entries": directories})

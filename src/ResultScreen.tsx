@@ -1,4 +1,6 @@
 import type { SearchFolder } from "./searchResults";
+import { AGE_FILTERS, FILE_SORTS, isFiltered, loadFileViewOptions, parseFileViewOptions, saveFileViewOptions } from "./fileViewOptions";
+import type { FileViewOptions } from "./fileViewOptions";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { StorageMap } from "./StorageMap";
 import { formatBytes } from "./formatBytes";
@@ -56,7 +58,11 @@ export function ResultScreen({
   const searchBackButton = useRef<HTMLButtonElement>(null);
   const [mapVisible, setMapVisible] = useState(true);
   const mapPanel = useRef<HTMLDivElement>(null);
-  const view = useScanView(data, zoomId, mode === "map");
+  const [fileView, setFileView] = useState<FileViewOptions>(loadFileViewOptions);
+  useEffect(() => saveFileViewOptions(fileView), [fileView]);
+  const sortId = useId();
+  const ageId = useId();
+  const view = useScanView(data, zoomId, mode === "map", fileView);
   const page = view.page;
   const onZoom = (id: number) => {
     setExpanded(previous => new Set(previous).add(id));
@@ -228,6 +234,20 @@ export function ResultScreen({
       <section aria-label="Files and folders" className="glass-card rounded-xl overflow-y-auto px-2 pb-3 min-h-0 min-w-0">
         <div className="flex items-center gap-2 px-3 py-2 mb-1">
           <span className="text-xs font-semibold text-zinc-500 uppercase tracking-wider flex-1">Files and folders</span>
+          <label htmlFor={sortId} className="sr-only">Sort files by</label>
+          <select id={sortId} value={fileView.sort} disabled={busy}
+            onChange={event => setFileView(current => parseFileViewOptions({ ...current, sort: event.target.value }))}
+            className="bg-zinc-900 border border-zinc-700 rounded px-1.5 py-0.5 text-xs text-zinc-300">
+            {FILE_SORTS.map(option => <option key={option.value} value={option.value}>Sort: {option.label}</option>)}
+          </select>
+          <label htmlFor={ageId} className="sr-only">Show files by age</label>
+          <select id={ageId} value={fileView.olderThanDays ?? ""} disabled={busy}
+            onChange={event => setFileView(current => parseFileViewOptions({
+              ...current, olderThanDays: event.target.value === "" ? null : Number(event.target.value),
+            }))}
+            className={`bg-zinc-900 border rounded px-1.5 py-0.5 text-xs ${isFiltered(fileView) ? "border-accent-500/60 text-accent-300" : "border-zinc-700 text-zinc-300"}`}>
+            {AGE_FILTERS.map(option => <option key={option.label} value={option.days ?? ""}>{option.label}</option>)}
+          </select>
           {page?.node.type === "directory" && page.node.id !== data.root.id && (
             <button
               disabled={busy}
@@ -255,7 +275,7 @@ export function ResultScreen({
         {!page && !view.error && <p role="status" className="px-3 py-2 text-xs text-zinc-500">Loading storage map…</p>}
         {view.error && <div data-directory-query={zoomId} data-directory-request={view.request}><QueryError error={view.error} retry={view.retry} /></div>}
         {page && <FileTreeNode node={page.node} scope={data} parentSize={page.node.size} depth={0}
-          onNuke={onNuke} onExport={onExport} onZoom={onZoom} expanded={expanded} toggle={toggle} busy={busy} rootView={view} />}
+          onNuke={onNuke} onExport={onExport} onZoom={onZoom} expanded={expanded} toggle={toggle} busy={busy} rootView={view} options={fileView} />}
 
       </section>
       </div>}

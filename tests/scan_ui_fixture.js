@@ -289,7 +289,13 @@
           } });
       }
       if (command === "get_scan_view") {
-        const response = JSON.stringify(view(args));
+        check(args.options === null || (["size", "name", "date"].includes(args.options?.sort)
+          && (args.options.older_than_days === null || Number.isInteger(args.options.older_than_days))), "Malformed view options");
+        const page = view(args);
+        // One folder carries a time so the date column can be checked.
+        page.children = page.children.map(child => child.name === "large-folder" ? { ...child, modified: 1_700_000_000 } : child);
+        const response = JSON.stringify(args.options?.older_than_days
+          ? { ...page, children: [], matching: 0, previous_cursor: null, next_cursor: null } : page);
         if (failView) { failView = false; throw Error("Directory page fixture failure"); }
         if (holdView) { holdView = false; await new Promise(resolve => { releaseView = resolve; }); }
         if (args.nodeId === 1 && delayedZoom) { delayedZoom = false; await pause(300); }
@@ -355,7 +361,7 @@
   const report = (passed, error) => {
     const output = document.createElement("pre");
     output.id = "scan-test-report";
-    output.textContent = JSON.stringify({ fixture: "scan-ui", passed, error, ipc_calls: calls.length, wide_paging: widePaging, expanded_tree: expandedTree, checks: passed ? ["offline fonts under CSP", "bounded collapsed discovery diagnostics", "discovery retry recovery", "setup alignment", "result fonts", "file label semantics", "usable file workspace", "keyboard storage map visibility", "collapsible diagnostics", "complete paging", "directory paging focus and retries", "expanded-tree row growth and keyboard focus", "first-scan comparison", "unchanged comparison after rescan", "deletion delta comparison", "cross-device comparison isolation", "bounded package-folder paging and coverage", "analysis paging keyboard focus", "package query retries and stale replies", "bounded file-type totals", "file-type retry and malformed response", "file-type generation and deletion revision", "file-type coverage and empty scan", "file-type drilldown paging, keyboard and revision", "bounded largest files", "late largest response", "largest query retry", "malformed largest response recovery", "largest ID-only deletion", "largest read-only guards", "largest folder navigation without rescanning", "bounded search results", "scoped search selection", "search page selection", "late search response", "search retry and malformed response", "search ID-only deletion", "bulk search save", "bulk search deletion review", "read-only search deletion disabled", "late zoom", "Other tile", "stale confirmation", "exact confirmation whitespace", "reachable long-path confirmation", "native modal keyboard focus and cancellation", "ID-only deletion", "revision refresh", "partial failure", "read-only", "acknowledged shutdown", "unconfirmed shutdown", "reconnect", "stop action ordering", "duplicate rescan guard", "rescan failure recovery", "rescan cancellation recovery", "toast dismissal integration", "bounded diagnostic integration"] : undefined });
+    output.textContent = JSON.stringify({ fixture: "scan-ui", passed, error, ipc_calls: calls.length, wide_paging: widePaging, expanded_tree: expandedTree, checks: passed ? ["offline fonts under CSP", "bounded collapsed discovery diagnostics", "discovery retry recovery", "setup alignment", "result fonts", "file label semantics", "usable file workspace", "keyboard storage map visibility", "file view sort, age filter and dates", "collapsible diagnostics", "complete paging", "directory paging focus and retries", "expanded-tree row growth and keyboard focus", "first-scan comparison", "unchanged comparison after rescan", "deletion delta comparison", "cross-device comparison isolation", "bounded package-folder paging and coverage", "analysis paging keyboard focus", "package query retries and stale replies", "bounded file-type totals", "file-type retry and malformed response", "file-type generation and deletion revision", "file-type coverage and empty scan", "file-type drilldown paging, keyboard and revision", "bounded largest files", "late largest response", "largest query retry", "malformed largest response recovery", "largest ID-only deletion", "largest read-only guards", "largest folder navigation without rescanning", "bounded search results", "scoped search selection", "search page selection", "late search response", "search retry and malformed response", "search ID-only deletion", "bulk search save", "bulk search deletion review", "read-only search deletion disabled", "late zoom", "Other tile", "stale confirmation", "exact confirmation whitespace", "reachable long-path confirmation", "native modal keyboard focus and cancellation", "ID-only deletion", "revision refresh", "partial failure", "read-only", "acknowledged shutdown", "unconfirmed shutdown", "reconnect", "stop action ordering", "duplicate rescan guard", "rescan failure recovery", "rescan cancellation recovery", "toast dismissal integration", "bounded diagnostic integration"] : undefined });
     document.body.append(output);
     void fetch("/report", { method: "POST", body: output.textContent }).then(() => {
       if (passed) location.replace("/tests/toast_lifecycle_fixture.html");
@@ -1160,6 +1166,33 @@
     "Toggling the map reset the current folder or its expanded rows");
     button("← Back to Root").click();
     await waitFor(() => !button("← Back to Root") && rows().some(row => row.textContent.includes("large-folder")), "Map zoom did not return to root");
+
+    // Sort and age filter: sent as options, saved, and an empty match is explained.
+    const fileViewControl = text => document.getElementById([...document.querySelectorAll("label")].find(label => label.textContent === text)?.htmlFor);
+    const chooseFileView = (select, value) => {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(select, value);
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    };
+    const fileSortSelect = fileViewControl("Sort files by");
+    const fileAgeSelect = fileViewControl("Show files by age");
+    check(fileSortSelect?.value === "size" && fileAgeSelect?.value === "", "File view controls missing or not at their defaults");
+    check(/large-folder · .* · newest change Nov 1[45], 2023$/.test(document.querySelector('[data-tree-node="1"]')?.getAttribute("aria-label") ?? ""),
+      "Folder row does not announce its newest change");
+    check([...document.querySelectorAll('[data-tree-node="1"] span')].some(span => /^Nov 1[45], 2023$/.test(span.textContent)),
+      "Folder row does not show its newest change");
+    const fileViewCalls = () => calls.filter(call => call.command === "get_scan_view");
+    const rowsBeforeFileView = rows().length;
+    check(fileViewCalls().at(-1).args.options === null, "The default view sent options");
+    chooseFileView(fileSortSelect, "name");
+    await waitFor(() => fileViewCalls().at(-1).args.options?.sort === "name", "Sorting by name was not requested");
+    chooseFileView(fileAgeSelect, "365");
+    await waitFor(() => document.body.textContent.includes("Nothing in this folder matches the age filter."), "Empty age filter is not explained");
+    check(JSON.stringify(fileViewCalls().at(-1).args.options) === JSON.stringify({ sort: "name", older_than_days: 365 }), "Age filter options wrong");
+    check(localStorage.getItem("socketsweep.fileView.v1") === JSON.stringify({ sort: "name", olderThanDays: 365 }), "File view choice was not saved");
+    chooseFileView(fileAgeSelect, "");
+    chooseFileView(fileSortSelect, "size");
+    await waitFor(() => rows().length === rowsBeforeFileView && fileViewCalls().at(-1).args.options === null, "Default file view did not come back");
+    check(localStorage.getItem("socketsweep.fileView.v1") === JSON.stringify({ sort: "size", olderThanDays: null }), "Default choice was not saved");
 
     for (const invalidPath of ["object", "outside"]) {
       badDetail = invalidPath;

@@ -108,7 +108,7 @@ public:
     }
     bool start(const std::string& root) {
         Buffer out;
-        out.write("{\"type\":\"started\",\"stream_version\":1,\"root\":\"");
+        out.write("{\"type\":\"started\",\"stream_version\":2,\"root\":\"");
         json_escape_into(out, root);
         out.write("\",\"read_only\":");
         out.write(g_read_only ? "true}" : "false}");
@@ -125,6 +125,7 @@ public:
         out.write(",\"name\":\"");
         json_escape_into(out, node.name);
         out.write("\",\"kind\":\"" + std::string(kind) + "\",\"size\":" + std::to_string(node.size));
+        if (node.has_mtime) out.write(",\"mtime\":" + std::to_string(node.mtime));
         out.write(counted ? ",\"counted\":true}" : ",\"counted\":false}");
         encode_ns_ += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count();
         if (out.text.size() + 48 > MAX_FRAME_BYTES) { failed_ = true; return false; }

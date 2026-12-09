@@ -1,4 +1,6 @@
 import { invoke, Channel } from "@tauri-apps/api/core";
+import { DEFAULT_FILE_VIEW, viewOptionsArgument } from "./fileViewOptions";
+import type { FileViewOptions } from "./fileViewOptions";
 import { parseDeleteResult, parseNodeDetail, parseScanView } from "./scanView";
 import type { PageCursor, ScanScope } from "./scanView";
 import { parseBulkExportResult, parseExportResult } from "./exportTransfer";
@@ -36,8 +38,12 @@ export async function getScanComparison(scope: Parameters<typeof parseScanCompar
   return parseScanComparison(raw, scope);
 }
 
-export async function getScanView(scope: ScanScope, nodeId: number, cursor: PageCursor | null) {
-  const raw = await invoke<string>("get_scan_view", { serial: scope.serial, generation: scope.generation, revision: scope.revision, nodeId, cursor });
+export async function getScanView(scope: ScanScope, nodeId: number, cursor: PageCursor | null,
+  options: FileViewOptions = DEFAULT_FILE_VIEW) {
+  const raw = await invoke<string>("get_scan_view", {
+    serial: scope.serial, generation: scope.generation, revision: scope.revision, nodeId, cursor,
+    options: viewOptionsArgument(options),
+  });
   return parseScanView(raw, scope, nodeId);
 }
 

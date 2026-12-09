@@ -667,7 +667,7 @@ mod tests {
         ];
         let mut bytes = frame(
             "started",
-            json!({"stream_version":1,"root":root,"read_only":read_only}),
+            json!({"stream_version":2,"root":root,"read_only":read_only}),
         );
         bytes.extend(frame("entries", json!({"entries":entries})));
         let count = bytes.len();

@@ -1,4 +1,4 @@
-//! Bounded stream-v1 decoder. Verified records transfer to the host scan store.
+//! Bounded stream-v2 decoder. Verified records transfer to the host scan store.
 #[cfg(test)]
 use serde::ser::{SerializeSeq, SerializeStruct};
 use serde::{Deserialize, Serialize};
@@ -91,6 +91,9 @@ struct Entry {
     kind: Kind,
     size: u64,
     counted: bool,
+    /// Seconds since the epoch; absent when the phone could not stat it.
+    #[serde(default)]
+    mtime: Option<i64>,
 }
 #[derive(Deserialize, PartialEq, Copy, Clone)]
 #[serde(rename_all = "snake_case")]
@@ -105,13 +108,31 @@ pub(crate) struct Node {
     pub parent: u32,
     first_child: u32,
     next_sibling: u32,
-    path_bytes: u32,
-    depth: u8,
     pub kind: Kind,
     pub counted: bool,
-    pub files: u64,
-    pub directories: u64,
+    /// Counted files and folders at or below this entry. A scan holds at most
+    /// `MAX_NODES` entries, so four bytes each keep the record small enough
+    /// for the two times below without lowering scan capacity.
+    pub files: u32,
+    pub directories: u32,
     pub deleted: bool,
+    /// The entry's own modification time, or `UNKNOWN_TIME`.
+    pub mtime: i64,
+    /// The newest modification time of the entry and everything beneath it,
+    /// or `UNKNOWN_TIME` when none is known.
+    pub newest: i64,
+}
+
+/// Marks a modification time the phone did not report.
+pub(crate) const UNKNOWN_TIME: i64 = i64::MIN;
+/// JavaScript dates reach ±8.64e15 ms; a time outside that cannot be shown,
+/// so it is treated as unknown instead of failing the whole scan.
+const MAX_TIME_SECONDS: i64 = 8_640_000_000_000;
+
+fn known_time(mtime: Option<i64>) -> i64 {
+    mtime
+        .filter(|seconds| (-MAX_TIME_SECONDS..=MAX_TIME_SECONDS).contains(seconds))
+        .unwrap_or(UNKNOWN_TIME)
 }
 // Serialize directly from compact records. Full paths and recursive child
 // objects are never materialized in a second host tree.
@@ -341,7 +362,7 @@ fn read_with_tree_budget(
     let root = match first {
         Frame::Error { message } => return Err(message),
         Frame::Started {
-            stream_version: 1,
+            stream_version: 2,
             root,
             read_only,
         } if read_only == expected_read_only => root,
@@ -360,6 +381,10 @@ fn read_with_tree_budget(
         root.rsplit('/').next().unwrap()
     };
     let mut nodes: Vec<Node> = Vec::new();
+    // Each entry's full-path length and depth, needed only to check its
+    // children while decoding, packed as `path_bytes << 8 | depth`. Kept out
+    // of `Node` and freed when decoding ends, so retained records stay small.
+    let mut limits: Vec<u32> = Vec::new();
     let mut tree_bytes = 0usize;
     let mut observed = Progress::default();
     let mut last_progress = Instant::now();
@@ -400,11 +425,12 @@ fn read_with_tree_budget(
                         {
                             return Err("Invalid scan parent or filename".into());
                         }
+                        let parent_limits = limits[parent_id];
                         (
-                            parent.path_bytes as usize
+                            (parent_limits >> 8) as usize
                                 + usize::from(!(parent_id == 0 && root == "/"))
                                 + entry.name.len(),
-                            parent.depth as usize + 1,
+                            (parent_limits & 0xff) as usize + 1,
                             parent.first_child,
                         )
                     } else {
@@ -437,19 +463,21 @@ fn read_with_tree_budget(
                     if let Some(parent) = entry.parent {
                         nodes[parent].first_child = entry.id as u32;
                     }
+                    // Both fit: path_bytes <= 16 KiB and depth <= 64 were checked above.
+                    limits.push((path_bytes as u32) << 8 | depth as u32);
                     nodes.push(Node {
                         name: entry.name.into(),
                         size: entry.size,
                         parent: entry.parent.map_or(NONE, |id| id as u32),
                         first_child: NONE,
                         next_sibling,
-                        path_bytes: path_bytes as u32,
-                        depth: depth as u8,
                         kind: entry.kind,
                         counted: entry.counted,
-                        files: u64::from(entry.counted && entry.kind == Kind::File),
-                        directories: u64::from(entry.counted && entry.kind == Kind::Directory),
+                        files: u32::from(entry.counted && entry.kind == Kind::File),
+                        directories: u32::from(entry.counted && entry.kind == Kind::Directory),
                         deleted: false,
+                        mtime: known_time(entry.mtime),
+                        newest: known_time(entry.mtime),
                     });
                 }
                 if (!first_results_sent && nodes.len() > 1)
@@ -517,13 +545,15 @@ fn read_with_tree_budget(
                 {
                     return Err("Unexpected data after scan completion".into());
                 }
+                drop(std::mem::take(&mut limits));
                 let sort_start = Instant::now();
                 for index in (1..nodes.len()).rev() {
                     let parent = nodes[index].parent as usize;
                     nodes[parent].size = safe_add(nodes[parent].size, nodes[index].size)?;
-                    nodes[parent].files = safe_add(nodes[parent].files, nodes[index].files)?;
-                    nodes[parent].directories =
-                        safe_add(nodes[parent].directories, nodes[index].directories)?;
+                    // Bounded by MAX_NODES, which is far below u32::MAX.
+                    nodes[parent].files += nodes[index].files;
+                    nodes[parent].directories += nodes[index].directories;
+                    nodes[parent].newest = nodes[parent].newest.max(nodes[index].newest);
                 }
                 if nodes[0].size != total_size {
                     return Err("Scan tree does not match completion totals".into());
@@ -609,7 +639,7 @@ mod tests {
         bytes
     }
     fn start() -> Value {
-        json!({"type":"started","stream_version":1,"root":"/fixture","read_only":false})
+        json!({"type":"started","stream_version":2,"root":"/fixture","read_only":false})
     }
     fn root() -> Value {
         json!({"id":0,"parent":null,"name":"fixture","kind":"directory","size":0,"counted":true})
@@ -630,6 +660,37 @@ mod tests {
     }
     fn parse(bytes: Vec<u8>) -> Result<Response, String> {
         read(&mut Cursor::new(bytes), false, |_| Ok(()))
+    }
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn adding_modification_times_kept_each_retained_entry_at_64_bytes() {
+        // Scan capacity is charged per entry (#218); times must not lower it.
+        assert_eq!(std::mem::size_of::<Node>(), 64);
+    }
+    #[test]
+    fn modification_times_roll_up_and_only_version_two_streams_are_read() {
+        let mut timed_root = root();
+        timed_root["mtime"] = json!(-5);
+        let mut timed_file = file();
+        timed_file["mtime"] = json!(1_700_000_000);
+        let result = parse(stream(vec![timed_root.clone(), timed_file.clone()], json!({}))).unwrap();
+        assert_eq!(result.nodes[1].mtime, 1_700_000_000);
+        assert_eq!((result.nodes[0].mtime, result.nodes[0].newest), (-5, 1_700_000_000));
+
+        // A missing or unshowable time is unknown, never a rejected scan.
+        timed_file["mtime"] = json!(MAX_TIME_SECONDS + 1);
+        let result = parse(stream(vec![root(), timed_file.clone()], json!({}))).unwrap();
+        assert_eq!((result.nodes[0].newest, result.nodes[1].newest), (UNKNOWN_TIME, UNKNOWN_TIME));
+        timed_file["mtime"] = json!("yesterday");
+        assert!(parse(stream(vec![root(), timed_file], json!({}))).is_err());
+
+        let mut old = stream(vec![root(), file()], json!({}));
+        let mut start = start();
+        start["stream_version"] = json!(1);
+        let first = encode(&start);
+        let length = u32::from_be_bytes(old[..4].try_into().unwrap()) as usize + 4;
+        old.splice(..length, first);
+        assert!(parse(old).err().unwrap().contains("negotiation"));
     }
     #[test]
     fn reconstructs_exact_paths_counts_sorted_sizes_and_progress() {
@@ -842,7 +903,7 @@ mod tests {
     #[test]
     fn preserves_uncounted_root_mode_entries_and_rejects_children_under_them() {
         let mut bytes = encode(
-            &json!({"type":"started","stream_version":1,"root":"/fixture","read_only":true}),
+            &json!({"type":"started","stream_version":2,"root":"/fixture","read_only":true}),
         );
         bytes.extend(encode(&json!({"type":"entries","entries":[root(),file(),
             {"id":2,"parent":0,"name":"alias","kind":"file","size":0,"counted":false}]})));

@@ -67,7 +67,7 @@ def write_capacity_fixture(stream, files, folders):
     total_dirs = files + 1 if sparse else len(names)
     files_per_batch = 64 if sparse else 128
     with stream.open("wb") as output:
-        frame(output, "started", {"stream_version": 1, "root": "/fixture", "read_only": False})
+        frame(output, "started", {"stream_version": 2, "root": "/fixture", "read_only": False})
         frame(output, "entries", {"entries": directories})
         for offset in range(0, files, files_per_batch):
             entries = []
@@ -199,8 +199,8 @@ fn main() {
     let index_ms = indexing_started.elapsed().as_secs_f64() * 1000.0;
     let queries_started = std::time::Instant::now();
     let summary = store.summary_json().unwrap();
-    let root = store.view_json(&generation, 0, 0, None).unwrap();
-    let page = store.view_json(&generation, 0, folder_id, None).unwrap();
+    let root = store.view_json_with(&generation, 0, 0, None, Default::default()).unwrap();
+    let page = store.view_json_with(&generation, 0, folder_id, None, Default::default()).unwrap();
     let ipc_query_ms = queries_started.elapsed().as_secs_f64() * 1000.0;
     let payload = format!("[{summary},{root},{page}]");
     std::fs::File::create(&args[2]).unwrap().write_all(payload.as_bytes()).unwrap();
@@ -224,7 +224,7 @@ fn main() {
         total += size
         entries.append({"id": i+DIRS+1, "parent": i % DIRS+1, "name": f"file-{i:06}.dat", "kind": "file", "size": size, "counted": True})
     with stream.open("wb") as output:
-        frame(output, "started", {"stream_version": 1, "root": "/fixture", "read_only": False})
+        frame(output, "started", {"stream_version": 2, "root": "/fixture", "read_only": False})
         for offset in range(0, len(entries), 128):
             frame(output, "entries", {"entries": entries[offset:offset+128]})
         frame(output, "done", {"total_files": FILES, "total_dirs": DIRS+1, "total_size": total,

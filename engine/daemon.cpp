@@ -309,6 +309,10 @@ struct FileNode {
     std::string              path;
     bool                     is_dir = false;
     int64_t                  size   = 0;
+    // Modification time in seconds since the epoch, from the stat the scan
+    // already makes for every entry; unknown when that stat failed.
+    int64_t                  mtime  = 0;
+    bool                     has_mtime = false;
     std::vector<FileNode>    children;
     // Only directory entries use these identities. Parallel jobs validate an
     // opened directory before reading it; neither field is sent to the host.
@@ -438,6 +442,8 @@ static FileNode scan(const std::string& path, const std::string& name,
         emit("other", false);
         return node;
     }
+    node.mtime = static_cast<int64_t>(info.st_mtime);
+    node.has_mtime = true;
 
     if (depth > 0 && S_ISLNK(info.st_mode)) { emit("other", false); return node; }
     node.is_dir = S_ISDIR(info.st_mode);
@@ -544,7 +550,7 @@ static void handle_client(int fd) {
     }
 
     if (cmd == "PING") {
-        out.write("{\"status\":\"ok\",\"message\":\"pong\",\"protocol_version\":4,\"scan_stream_version\":1,\"scan_directory_errors\":true,\"uid\":");
+        out.write("{\"status\":\"ok\",\"message\":\"pong\",\"protocol_version\":4,\"scan_stream_version\":2,\"scan_directory_errors\":true,\"uid\":");
         out.write(std::to_string(::geteuid()));
         out.write(",\"read_only\":");
         out.write(g_read_only ? "true" : "false");

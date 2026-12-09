@@ -24,6 +24,8 @@ test("scope rejects disconnected, replaced and deleted snapshots", () => {
 
 test("query identity distinguishes nodes, cursor direction, revisions and generations", () => {
   const keys = [
+    viewKey(scope, 0, null, { sort: "name", olderThanDays: null }),
+    viewKey(scope, 0, null, { sort: "size", olderThanDays: 365 }),
     viewKey(scope, 0, null), viewKey(scope, 1, null),
     viewKey(scope, 0, { direction: "next", node_id: 128 }),
     viewKey(scope, 0, { direction: "previous", node_id: 128 }),
@@ -187,8 +189,16 @@ test("folder views reject malformed children, cursor anchors and chart data", ()
   const view = { ...scope, node, path: "/", children: [child], breadcrumbs: [{ id: 0, name: "/" }],
     chart: [{ node_id: 1, name: "file", size: 1 }], previous_cursor: null, next_cursor: null };
   const parse = data => parseScanView(JSON.stringify(data), scope, 0);
-  assert.deepEqual(parse(view), view);
+  assert.deepEqual(parse(view), { ...view, matching: 1 });
+  // Times are optional per node; a filtered page reports how many match.
+  const dated = { ...view, matching: 1, node: { ...node, modified: 1_700_000_000 }, children: [{ ...child, modified: -86_400 }] };
+  assert.deepEqual(parse(dated), dated);
+  assert.deepEqual(parse({ ...view, children: [], matching: 0 }).matching, 0);
+  assert.deepEqual(parse({ ...view, node: { ...node, modified: null } }).node.modified, null);
   for (const invalid of [
+    { ...view, matching: 2 }, { ...view, matching: 0 }, { ...view, matching: -1 }, { ...view, matching: "1" },
+    { ...view, node: { ...node, modified: 1.5 } }, { ...view, node: { ...node, modified: "2024" } },
+    { ...view, children: [{ ...child, modified: 9_000_000_000_000 }] },
     { ...view, revision: 1 }, { ...view, children: null }, { ...view, children: [child, child] },
     { ...view, children: [{ ...child, parent_id: 2 }] },
     { ...view, next_cursor: { direction: "next", node_id: 2 } },
