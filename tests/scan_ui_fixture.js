@@ -1374,6 +1374,8 @@
       && zoomedRoot.getAttribute("aria-expanded") === "true" && rows().length === 129
       && calls.filter(call => call.command === "get_scan_view").length === zoomQueries,
     "Toggling the map reset the current folder or its expanded rows");
+    // On slow runners large-folder's rows arrive after the root's (#300); make that happen here too.
+    delayedZoom = true;
     button("← Back to Root").click();
     await waitFor(() => !button("← Back to Root") && rows().some(row => row.textContent.includes("large-folder")), "Map zoom did not return to root");
 
@@ -1391,6 +1393,9 @@
     check([...document.querySelectorAll('[data-tree-node="1"] span')].some(span => /^Nov 1[45], 2023$/.test(span.textContent)),
       "Folder row does not show its newest change");
     const fileViewCalls = () => calls.filter(call => call.command === "get_scan_view");
+    // large-folder stays expanded after the zoom; count once its rows arrived.
+    await waitFor(() => document.querySelector('[data-tree-node="1"]')?.getAttribute("aria-expanded") === "true"
+      && !document.querySelector('[aria-busy="true"]') && rows().length === 257, () => `Root rows did not settle: ${rows().length}`);
     const rowsBeforeFileView = rows().length;
     check(fileViewCalls().at(-1).args.options === null, "The default view sent options");
     chooseFileView(fileSortSelect, "name");

@@ -32,7 +32,9 @@ def browser_version(chrome):
 # per-fixture deadline before any report in #78. The execution deadline for
 # every later report is unchanged, and assertions never move.
 STARTUP_FIXTURE = 'device-discovery'
-REPORT_TIMEOUT = 40
+# A hang guard, not a speed check: every assertion has its own short wait.
+# The scan-ui fixture alone takes about 40 s on a busy machine (#300).
+REPORT_TIMEOUT = 90
 STARTUP_TIMEOUT = 120
 
 

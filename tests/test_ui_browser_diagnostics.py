@@ -59,8 +59,8 @@ class UiBrowserDiagnosticsTests(unittest.TestCase):
         process.poll.return_value = None
         reports = Mock()
         reports.get.side_effect = Empty
-        with patch.object(harness, "monotonic", side_effect=[0, 1, 39, 39.5, 40]):
-            with self.assertRaises(TimeoutError):
+        with patch.object(harness, "monotonic", side_effect=[0, 1, 89, 89.5, 90]):
+            with self.assertRaisesRegex(TimeoutError, "after 90s waiting for scan-ui"):
                 harness.wait_for_report(reports, process, "scan-ui")
         self.assertEqual(reports.get.call_count, 2)
 
