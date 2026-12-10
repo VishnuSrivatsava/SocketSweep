@@ -7,8 +7,9 @@
 //
 // Wire protocol (matches Phase 1 daemon):
 // Each connection starts with "AUTH <session token>\n", then one command.
-//   → "PING\n"              ← {"status":"ok","protocol_version":5,"uid":…,"read_only":…}
+//   → "PING\n"              ← {"status":"ok","protocol_version":6,"uid":…,"read_only":…}
 //   → "READ path\n"         ← JSON header line + exactly <size> raw bytes (export v1)
+//   → "PUT size path\n"     ← {"status":"ready"}, then <size> bytes in, then {"status":"ok"} (upload)
 //   → "HASH mode files…\n"  ← JSON lines: header, per-file digests, done (duplicates)
 //   → "SCAN_STREAM path\n" ← length-prefixed JSON frames (scan stream v2)
 //   → "SCAN [path]\n"       ← legacy whole-tree JSON (diagnostics/tests)
@@ -25,6 +26,7 @@ mod archive;
 mod page_crash;
 mod duplicates;
 mod export;
+mod upload;
 mod scan_stream;
 mod scan_store;
 mod scan_history;
@@ -347,7 +349,7 @@ struct DaemonStatus {
 
 fn require_handshake(response: &str, root_mode: bool) -> Result<DaemonStatus, String> {
     let parsed = require_ok(response)?;
-    if parsed.protocol_version != Some(5) || parsed.scan_stream_version != Some(2) || parsed.uid.is_none() || parsed.read_only.is_none() {
+    if parsed.protocol_version != Some(6) || parsed.scan_stream_version != Some(2) || parsed.uid.is_none() || parsed.read_only.is_none() {
         return Err("Bundled daemon is outdated. Rebuild it before connecting.".into());
     }
     if (root_mode && parsed.uid != Some(0)) || (parsed.uid == Some(0) && parsed.read_only != Some(true)) {
@@ -1159,6 +1161,96 @@ async fn export_files(
     )
 }
 
+/// Uploads files the user picks on the computer into a scanned phone folder
+/// (#204). Like an export, Rust owns the picker and the phone path, the
+/// frontend sends only the folder's node ID, and the operation lock is not
+/// held: the phone refuses existing names itself, and the scan is unchanged.
+#[tauri::command(async)]
+async fn upload_files(
+    app: tauri::AppHandle,
+    serial: String,
+    generation: String,
+    revision: u32,
+    node_id: u32,
+    upload_id: String,
+    on_progress: Channel<ExportProgress>,
+) -> Result<String, String> {
+    use tauri_plugin_dialog::DialogExt;
+    export::validate_export_id(&upload_id)?;
+    let (plan, binding) = {
+        let stores = scan_stores()?;
+        let catalog = stores.get(&serial).ok_or(NO_SCAN_FOR_DEVICE)?;
+        let plan = catalog.prepare_upload(&generation, revision, node_id)?;
+        let connection = active_connection(&serial)?;
+        (
+            plan,
+            export::SessionBinding {
+                token: connection.token,
+                serial: connection.serial,
+                address: connection.address,
+                read_only: connection.read_only,
+            },
+        )
+    };
+    if binding.read_only {
+        return Err("Upload is unavailable in read-only root sessions; scan in normal mode instead.".into());
+    }
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let progress_pending = Arc::new(AtomicBool::new(false));
+    {
+        let mut active = ACTIVE_EXPORTS.lock().map_err(|_| "Upload state is unavailable")?;
+        if active.contains_key(&upload_id) {
+            return Err("Invalid upload identifier".into());
+        }
+        active.insert(upload_id.clone(), export::ActiveExport {
+            cancelled: cancelled.clone(),
+            progress_pending: progress_pending.clone(),
+            socket: None,
+        });
+    }
+    let _registration = ExportRegistration(upload_id.clone());
+    let dialog_app = app.clone();
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        dialog_app.dialog().file().set_title("Upload to the phone").blocking_pick_files()
+    })
+    .await
+    .map_err(|e| format!("Cannot open the file dialog: {e}"))?;
+    let Some(picked) = picked else {
+        return Err(upload::CANCELLED.into());
+    };
+    if picked.len() > upload::MAX_UPLOAD_FILES {
+        return Err(format!("Choose at most {} files to upload at once.", upload::MAX_UPLOAD_FILES));
+    }
+    let files = picked
+        .into_iter()
+        .map(|path| path.into_path().map_err(|error| format!("Cannot resolve a chosen file: {error}")))
+        .collect::<Result<Vec<_>, _>>()?;
+    let recheck = || {
+        let current = session_connection(&binding.serial)?;
+        export::binding_matches(current.as_ref(), &binding)?;
+        with_catalog(&binding.serial, |catalog| catalog.require_scope(&plan.generation, plan.revision))
+    };
+    let result = upload::run_upload(
+        &plan,
+        &files,
+        &binding,
+        &upload_id,
+        &cancelled,
+        &progress_pending,
+        &|progress| {
+            on_progress
+                .send(progress)
+                .map_err(|e| format!("Cannot deliver upload progress: {e}"))
+        },
+        &recheck,
+    );
+    if cancelled.load(Ordering::SeqCst) && result.is_err() {
+        Err(upload::CANCELLED.into())
+    } else {
+        result
+    }
+}
+
 /// Saves the selected files into a folder the user picks, checks each copy
 /// against the phone, then deletes only the files whose copy matched (#272).
 /// Saving holds no operation lock, like an export; deleting takes it and
@@ -1463,6 +1555,7 @@ pub fn run() {
             delete_items,
             export_file,
             export_files,
+            upload_files,
             archive_files,
             find_duplicates,
             get_duplicates,
@@ -1587,14 +1680,14 @@ mod tests {
     #[test]
     fn root_handshake_rejects_wrong_uid_writable_daemon_and_old_protocol() {
         let response = |version, uid, read_only| format!("{{\"status\":\"ok\",\"protocol_version\":{version},\"scan_stream_version\":2,\"uid\":{uid},\"read_only\":{read_only}}}");
-        assert!(require_handshake(&response(5, 0, true), true).is_ok());
-        assert!(require_handshake(&response(5, 2000, false), false).is_ok());
-        assert!(require_handshake(&response(5, 0, true), false).is_ok());
-        assert!(require_handshake(&response(5, 2000, true), true).is_err());
-        assert!(require_handshake(&response(5, 0, false), true).is_err());
-        assert!(require_handshake(&response(5, 0, false), false).is_err());
-        // The duplicate HASH command requires protocol 5; older daemons are stale.
-        assert!(require_handshake(&response(4, 0, true), true).is_err());
+        assert!(require_handshake(&response(6, 0, true), true).is_ok());
+        assert!(require_handshake(&response(6, 2000, false), false).is_ok());
+        assert!(require_handshake(&response(6, 0, true), false).is_ok());
+        assert!(require_handshake(&response(6, 2000, true), true).is_err());
+        assert!(require_handshake(&response(6, 0, false), true).is_err());
+        assert!(require_handshake(&response(6, 0, false), false).is_err());
+        // Upload (PUT) requires protocol 6; older daemons are stale.
+        assert!(require_handshake(&response(5, 0, true), true).is_err());
         assert!(require_handshake(&response(3, 0, true), true).is_err());
         assert!(require_handshake(&response(2, 0, true), true).is_err());
         assert!(require_handshake("{\"status\":\"ok\",\"protocol_version\":5}", true).is_err());

@@ -121,6 +121,14 @@ test("escaped names are shown, but only as entries that cannot be deleted", () =
   assert.throws(() => parseDetail(tooLong));
 });
 
+test("only plain folders may be marked as upload targets", () => {
+  const folder = detail(); folder.node.type = "directory"; folder.node.child_count = 3; folder.node.can_upload = true;
+  assert.deepEqual(parseDetail(folder), folder);
+  assert.throws(() => parseDetail({ ...folder, node: { ...folder.node, can_upload: false } }));
+  assert.throws(() => parseDetail({ ...folder, node: { ...folder.node, type: "file", child_count: 0 } }));
+  assert.throws(() => parseDetail({ ...folder, node: { ...folder.node, can_delete: false, escaped_path: true } }));
+});
+
 test("node detail rejects stale scopes and a different requested ID", () => {
   assert.throws(() => parseDetail({ ...detail(), generation: "scan-b" }));
   assert.throws(() => parseDetail({ ...detail(), revision: 1 }));

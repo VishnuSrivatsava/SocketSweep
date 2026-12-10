@@ -30,6 +30,10 @@ replaced by `_`, plus ` (2)`, ` (3)`… when the name exists or was already used
 in this save (compared ignoring case). The first failure or Cancel stops the
 rest and keeps the files already saved; see [search.md](search.md).
 
+**Uploading to the phone:** files go the other way through the daemon's
+`PUT`, staged beside the target and published with a no-replace rename; see
+[upload.md](upload.md).
+
 **Archiving:** **Archive selected** saves files the same way, then deletes
 each from the phone only after its copy reads back and matches the phone's
 own SHA-256 of the file; see [archive.md](archive.md).

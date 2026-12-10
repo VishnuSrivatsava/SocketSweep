@@ -16,6 +16,7 @@
   let delayedDetail = true;
   let holdDetail = false;
   let releaseExport = null;
+  let releaseUpload = null;
   let releaseArchive = null;
   let duplicateSet = null;
   let releaseDuplicates = null;
@@ -74,6 +75,7 @@
   const node = (id, parent_id, name, size, directory = false) => ({
     id, parent_id, name, size, type: directory ? "directory" : "file", counted: true,
     child_count: directory ? 200 : 0, can_delete: id !== 0 && !readOnly,
+    ...(directory && !readOnly ? { can_upload: true } : {}),
   });
   const whitespaceName = " file-3  double\t  ";
   const reset = () => {
@@ -140,7 +142,7 @@
     invoke: async (command, args = {}) => {
       calls.push({ command, args });
       // Every scan-scoped command must name the phone this window connected.
-      if (["delete_item", "delete_items", "export_file", "export_files", "get_scan_view", "get_scan_node", "get_largest_files", "get_file_types",
+      if (["delete_item", "delete_items", "export_file", "export_files", "upload_files", "get_scan_view", "get_scan_node", "get_largest_files", "get_file_types",
         "get_app_usage", "get_search_results", "get_scan_comparison", "get_cleanup"].includes(command)) {
         check(args.serial === activeDevice, `${command} targeted ${args.serial}, not the connected ${activeDevice}`);
       }
@@ -366,6 +368,18 @@
         await new Promise(resolve => { releaseExport = resolve; });
         return JSON.stringify({ status: "saved", folder: "/Users/fixture/Saved", count: files.length, size, caveat: null,
           files: files.map(file => ({ name: file.name, path: `/Users/fixture/Saved/${file.name}`, size: file.size, sha256: "a".repeat(64) })) });
+      }
+      if (command === "upload_files") {
+        check(!("path" in args) && !("paths" in args) && !("files" in args) && !("folder" in args), "Frontend passed an upload path");
+        check(Number.isInteger(args.nodeId) && args.revision === revision && !readOnly && typeof args.uploadId === "string", "Unsafe mock upload");
+        const folder = detail(args.nodeId).path;
+        let index = 0;
+        const send = message => registeredCallbacks.get(args.onProgress.id)({ index: index++, message });
+        send({ export_id: args.uploadId, stage: "transferring", bytes_copied: 3, total_bytes: 10, item: 1, items: 2 });
+        await new Promise(resolve => { releaseUpload = resolve; });
+        releaseUpload = null;
+        return JSON.stringify({ status: "uploaded", folder, count: 2, size: 10, files: [
+          { name: "a.jpg", path: `${folder}/a.jpg`, size: 3 }, { name: "b (2).jpg", path: `${folder}/b (2).jpg`, size: 7 }] });
       }
       if (command === "archive_files") {
         check(!("path" in args) && !("paths" in args) && !("destination" in args) && !("folder" in args), "Frontend passed an archive path");
@@ -1783,6 +1797,20 @@
     await pause(30);
     check(document.activeElement === freshFocus && visibleNames()[0] === "large-folder",
       "Superseded generation restored old directory focus or entries");
+    // Upload: the folder goes out as an ID only; the backend picks the files.
+    const uploadTrigger = document.querySelector('[aria-label="Upload files into large-folder"]');
+    check(uploadTrigger, "Folder rows offer no Upload action");
+    check(!document.querySelector('[aria-label^="Upload files into  file-"]'), "A file row offered Upload");
+    uploadTrigger.click();
+    await waitFor(() => releaseUpload && document.querySelector("dialog[open]")?.textContent.includes("File 1 of 2"), "Upload progress missing");
+    const uploadDialog = document.querySelector("dialog[open]");
+    check(document.getElementById(uploadDialog.getAttribute("aria-labelledby"))?.textContent.trim() === "Uploading to large-folder…",
+      "Upload dialog has the wrong title");
+    releaseUpload();
+    await waitFor(() => !document.querySelector("dialog[open]")
+      && document.querySelector("#toast-container").textContent.includes("Uploaded 2 files (10 B) to large-folder. Rescan to see them here."),
+      "Upload result missing");
+    check(calls.filter(call => call.command === "upload_files").length === 1, "Upload was not one request");
     check(violations.length === 0, `CSP blocked resources: ${violations.join(", ")}`);
     const fonts = performance.getEntriesByType("resource").filter(entry => entry.name.includes(".woff2"));
     check(fonts.length === 13 && fonts.every(entry => new URL(entry.name).origin === location.origin), "Fonts are missing or fetched off-site");

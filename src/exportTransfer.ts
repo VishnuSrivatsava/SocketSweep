@@ -100,12 +100,43 @@ export function parseBulkExportResult(value: unknown, count: number): BulkExport
   return { folder, count, size, files, caveat };
 }
 
+export interface UploadResult {
+  /** The phone folder the files went into. */
+  folder: string;
+  count: number;
+  size: number;
+  /** Each file's name on the phone, which may carry a number like "photo (2).jpg". */
+  files: { name: string; path: string; size: number }[];
+}
+
+/** Parses an upload result; throws on any shape the backend must never send. */
+export function parseUploadResult(value: unknown): UploadResult {
+  const record = plainObject(value);
+  const folder = typeof record?.folder === "string" ? record.folder : "";
+  const size = safeCount(record?.size);
+  const count = safeCount(record?.count);
+  const files = Array.isArray(record?.files) ? record.files.flatMap(file => {
+    const entry = plainObject(file);
+    const name = typeof entry?.name === "string" ? entry.name : "";
+    const path = typeof entry?.path === "string" ? entry.path : "";
+    const fileSize = safeCount(entry?.size);
+    return name && path === `${folder}/${name}` && fileSize !== null ? [{ name, path, size: fileSize }] : [];
+  }) : [];
+  if (record?.status !== "uploaded" || !folder || size === null || count === null || count < 1
+    || files.length !== count || (Array.isArray(record.files) && record.files.length !== count)
+    || files.reduce((sum, file) => sum + file.size, 0) !== size) {
+    throw new Error("Upload returned an unexpected result");
+  }
+  return { folder, count, size, files };
+}
+
 export type ExportErrorKind = "cancelled" | "collision" | "stale-session" | "source-changed" | "failed";
 
 /** Classifies backend error text so toasts and log lines can be specific. */
 export function classifyExportError(message: string): ExportErrorKind {
   // A bulk save cancelled part-way reads "Saved K of N files, then stopped: Export cancelled".
-  if (message === "Export cancelled" || message.endsWith(": Export cancelled")) return "cancelled";
+  if (message === "Export cancelled" || message.endsWith(": Export cancelled")
+    || message === "Upload cancelled" || message.endsWith(": Upload cancelled")) return "cancelled";
   if (message.startsWith("Destination already exists")) return "collision";
   if (message.startsWith("Source changed during export")) return "source-changed";
   // Every session-loss variant instructs a reconnect: daemon identity changed,

@@ -640,7 +640,7 @@ pub(crate) fn portable_file_name(name: &str) -> String {
 
 /// `stem` + `suffix` + `extension`, shortening the stem on a character
 /// boundary so the whole name fits the filesystem limit.
-fn fitted_name(stem: &str, suffix: &str, extension: &str) -> String {
+pub(crate) fn fitted_name(stem: &str, suffix: &str, extension: &str) -> String {
     let room = MAX_FILE_NAME_BYTES.saturating_sub(suffix.len() + extension.len());
     let mut end = stem.len().min(room);
     while !stem.is_char_boundary(end) {

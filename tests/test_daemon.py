@@ -146,6 +146,26 @@ class DaemonHarness(unittest.TestCase):
                 data += chunk
         return [json.loads(line) for line in data.splitlines()]
 
+    def put_request(self, target, data, size=None, send=None):
+        """PUT exchange. Sends `send` bytes (default all of `data`) after the
+        ready line; returns (first reply, final reply or None)."""
+        size = len(data) if size is None else size
+        body = data if send is None else data[:send]
+        with socket.create_connection(("127.0.0.1", self.port), timeout=5) as client:
+            client.sendall(f"AUTH {self.token}\nPUT {size} {target}\n".encode())
+            reader = client.makefile("rb")
+            first = json.loads(reader.readline())
+            if first.get("status") != "ready":
+                return first, None
+            client.sendall(body)
+            if send is not None:
+                return first, None
+            line = reader.readline()
+            return first, json.loads(line) if line else None
+
+    def staged(self, folder):
+        return [entry.name for entry in folder.iterdir() if entry.name.startswith(".socketsweep-upload-")]
+
     def scanned(self, path):
         info = os.stat(path)
         return path, info.st_size, int(info.st_mtime)
@@ -160,7 +180,7 @@ class DaemonHarness(unittest.TestCase):
 class DaemonTests(DaemonHarness):
     def test_authenticated_ping_and_scan(self):
         (self.root / "photo").write_bytes(b"1234567")
-        self.assertEqual(self.request("PING")["protocol_version"], 5)
+        self.assertEqual(self.request("PING")["protocol_version"], 6)
         result = self.scan()
         self.assertEqual(result["total_files"], 1)
         self.assertEqual(result["total_size"], 7)
@@ -201,6 +221,82 @@ class DaemonTests(DaemonHarness):
 
         header, _ = self.read_request(f"READ {self.root}")
         self.assertEqual(header["code"], "source_unavailable")
+
+    def test_put_publishes_exact_bytes_under_a_fresh_name(self):
+        folder = self.root / "Download"
+        folder.mkdir()
+        self.scan()
+        content = bytes(range(256)) * 4099
+        target = folder / "photo 1 ✓.jpg"
+        first, final = self.put_request(target, content)
+        self.assertEqual(first, {"status": "ready"})
+        self.assertEqual(final, {"status": "ok", "size": len(content)})
+        self.assertEqual(target.read_bytes(), content)
+        self.assertEqual(self.staged(folder), [])
+        # An empty file is still a file.
+        first, final = self.put_request(self.root / "empty.txt", b"")
+        self.assertEqual(final["status"], "ok")
+        self.assertEqual((self.root / "empty.txt").read_bytes(), b"")
+
+    def test_put_never_replaces_an_existing_entry(self):
+        existing = self.root / "keep.txt"
+        existing.write_bytes(b"original")
+        (self.root / "folder").mkdir()
+        link = self.root / "link.txt"
+        link.symlink_to(existing)
+        self.scan()
+        for target in [existing, link, self.root / "folder"]:
+            first, final = self.put_request(target, b"new bytes")
+            self.assertEqual(first["code"], "exists", target)
+            self.assertIsNone(final)
+        self.assertEqual(existing.read_bytes(), b"original")
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(self.staged(self.root), [])
+
+    def test_put_refuses_targets_outside_the_scanned_tree(self):
+        outside = Path(self.files.name) / "outside"
+        outside.mkdir()
+        self.scan()
+        for target, code in [(outside / "x.txt", "invalid_path"),
+                             (f"{self.root}/../outside/x.txt", "invalid_path"),
+                             (self.root, "invalid_path"),
+                             (self.root / ".socketsweep-upload-0000.part", "invalid_name"),
+                             (self.root / ("n" * 256), "invalid_name"),
+                             (self.root / "missing" / "x.txt", "folder_unavailable")]:
+            first, _ = self.put_request(target, b"x")
+            self.assertEqual(first.get("code"), code, target)
+        self.assertEqual(list(outside.iterdir()), [])
+        # A folder swapped for a symlink to elsewhere is never entered.
+        inner = self.root / "inner"
+        inner.mkdir()
+        self.scan()
+        inner.rmdir()
+        inner.symlink_to(outside)
+        first, _ = self.put_request(inner / "x.txt", b"x")
+        self.assertEqual(first["code"], "folder_unavailable")
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_put_rejects_bad_sizes_and_needs_a_scan(self):
+        first, _ = self.put_request(self.root / "x.txt", b"x")
+        self.assertEqual(first["code"], "no_scan_root")
+        self.scan()
+        for size in ["", "-1", "1x", "99999999999999999999999"]:
+            reply = self.request(f"PUT {size} {self.root / 'x.txt'}")
+            self.assertEqual(reply["code"], "invalid_request", size)
+        first, _ = self.put_request(self.root / "x.txt", b"", size=(64 << 30) + 1)
+        self.assertEqual(first["code"], "too_large")
+        self.assertFalse((self.root / "x.txt").exists())
+
+    def test_closing_the_connection_mid_upload_leaves_nothing(self):
+        self.scan()
+        target = self.root / "partial.bin"
+        first, _ = self.put_request(target, b"y" * 100_000, send=40_000)
+        self.assertEqual(first["status"], "ready")
+        # The daemon serves one connection at a time, so a reply to the next
+        # request means it has finished with the cancelled upload.
+        self.assertEqual(self.request("PING")["status"], "ok")
+        self.assertFalse(target.exists())
+        self.assertEqual(self.staged(self.root), [])
 
     def test_read_requires_the_current_secret(self):
         self.root / "keep"
@@ -455,7 +551,7 @@ class ReadOnlyDaemonTests(DaemonHarness):
 
     def test_read_only_handshake_and_delete_block_before_and_after_scan(self):
         status = self.request("PING")
-        self.assertEqual(status["protocol_version"], 5)
+        self.assertEqual(status["protocol_version"], 6)
         self.assertEqual(status["uid"], os.geteuid())
         self.assertTrue(status["read_only"])
         target = self.root / "keep"
@@ -479,6 +575,12 @@ class ReadOnlyDaemonTests(DaemonHarness):
         self.assertEqual(header["code"], "export_disabled")
         self.assertEqual(body, b"")
         self.assertTrue(target.exists())
+
+    def test_put_refuses_read_only_sessions(self):
+        self.scan()
+        first, _ = self.put_request(self.root / "x.txt", b"x")
+        self.assertEqual(first["code"], "upload_disabled")
+        self.assertFalse((self.root / "x.txt").exists())
 
     def test_hash_refuses_read_only_sessions(self):
         target = self.root / "keep"

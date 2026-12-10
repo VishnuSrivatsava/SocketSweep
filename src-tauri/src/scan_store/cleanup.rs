@@ -54,7 +54,7 @@ impl Rule {
 /// Path components below the shared-storage base, for any scan root that
 /// reaches it: /sdcard, /storage/emulated/N, /storage/self/primary or
 /// /data/media/N. Anything else is not shared storage and matches no rule.
-fn shared_relative<'a, 'b>(parts: &'b [&'a str]) -> Option<&'b [&'a str]> {
+pub(super) fn shared_relative<'a, 'b>(parts: &'b [&'a str]) -> Option<&'b [&'a str]> {
     let numeric = |value: &str| !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit());
     match parts {
         ["sdcard", rest @ ..] => Some(rest),

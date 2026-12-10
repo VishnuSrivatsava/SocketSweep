@@ -535,6 +535,7 @@ static FileNode scan(const std::string& path, const std::string& name,
 #include "stream_scan.h"
 #include "file_read.h"
 #include "file_hash.h"
+#include "file_write.h"
 
 // ── Command dispatch ────────────────────────────────────────────────────────
 // Serves the one command of a connection whose AUTH line was accepted.
@@ -551,7 +552,7 @@ static void handle_client(int fd) {
     }
 
     if (cmd == "PING") {
-        out.write("{\"status\":\"ok\",\"message\":\"pong\",\"protocol_version\":5,\"scan_stream_version\":2,\"scan_directory_errors\":true,\"uid\":");
+        out.write("{\"status\":\"ok\",\"message\":\"pong\",\"protocol_version\":6,\"scan_stream_version\":2,\"scan_directory_errors\":true,\"uid\":");
         out.write(std::to_string(::geteuid()));
         out.write(",\"read_only\":");
         out.write(g_read_only ? "true" : "false");
@@ -611,6 +612,18 @@ static void handle_client(int fd) {
             return;
         }
         file_read::handle(fd, cmd.size() > 4 ? cmd.substr(5) : std::string());
+        return;
+    }
+    else if (cmd.rfind("PUT ", 0) == 0) {
+        // Upload into shared storage (protocol v6). Like READ and HASH, root
+        // read-only sessions never write: their scans reach beyond the
+        // shell's shared-storage permissions.
+        if (g_read_only) {
+            out.write("{\"status\":\"error\",\"code\":\"upload_disabled\","
+                      "\"message\":\"Upload is unavailable in read-only sessions\"}\n");
+            return;
+        }
+        file_write::handle(fd, cmd.substr(4));
         return;
     }
     else if (cmd.rfind("HASH ", 0) == 0) {

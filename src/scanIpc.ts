@@ -3,7 +3,7 @@ import { DEFAULT_FILE_VIEW, viewOptionsArgument } from "./fileViewOptions";
 import type { FileViewOptions } from "./fileViewOptions";
 import { parseDeleteResult, parseNodeDetail, parseScanView } from "./scanView";
 import type { PageCursor, ScanScope } from "./scanView";
-import { parseBulkExportResult, parseExportResult } from "./exportTransfer";
+import { parseBulkExportResult, parseExportResult, parseUploadResult } from "./exportTransfer";
 import { parseLargestFiles } from "./largestFilesSummary";
 import { parseSearchResults } from "./searchResults";
 import type { SearchFolder } from "./searchResults";
@@ -110,6 +110,16 @@ export async function exportScanFiles(
     serial: scope.serial, generation: scope.generation, revision: scope.revision, nodeIds, exportId, onProgress,
   });
   return parseBulkExportResult(JSON.parse(raw), nodeIds.length);
+}
+
+/** Uploads files the backend asks the user for into scanned folder `nodeId`. */
+export async function uploadScanFiles(
+  scope: ScanScope, nodeId: number, uploadId: string, onProgress: Channel<unknown>,
+) {
+  const raw = await invoke<string>("upload_files", {
+    serial: scope.serial, generation: scope.generation, revision: scope.revision, nodeId, uploadId, onProgress,
+  });
+  return parseUploadResult(JSON.parse(raw));
 }
 
 /** Saves files to a chosen folder, checks each copy, then deletes the matching ones. */

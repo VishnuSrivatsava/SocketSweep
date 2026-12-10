@@ -11,6 +11,8 @@ export interface ScanNode {
   /** This name or a folder above it had bytes that are not UTF-8: the name is
    * shown with `\xHH` escapes, so the entry is never saved or deleted. */
   escaped_path?: true;
+  /** A folder that files from the computer may be uploaded into. */
+  can_upload?: true;
   /** Seconds since the epoch: a file's modification time, or the newest inside a folder. */
   modified?: number | null;
 }
@@ -114,7 +116,8 @@ function isScanNode(node: unknown): node is ScanNode {
     && isCount(node.child_count) && typeof node.counted === "boolean" && typeof node.can_delete === "boolean"
     && (node.type === "directory" || (node.type === "file" && node.child_count === 0))
     && (node.counted || (node.size === 0 && node.child_count === 0))
-    && (node.escaped_path === undefined || (node.escaped_path === true && !node.can_delete));
+    && (node.escaped_path === undefined || (node.escaped_path === true && !node.can_delete))
+    && (node.can_upload === undefined || (node.can_upload === true && node.type === "directory" && !node.escaped_path));
 }
 
 export function parseScanView(raw: string, scope: ScanScope, nodeId: number): ScanView {
@@ -168,6 +171,7 @@ export function parseNodeReference(value: unknown, expected: NodeContext): Pick<
     type: node.type, size: node.size, counted: node.counted, child_count: node.child_count, can_delete: node.can_delete,
     ...(node.modified === undefined ? {} : { modified: node.modified }),
     ...(node.escaped_path ? { escaped_path: true } : {}),
+    ...(node.can_upload ? { can_upload: true } : {}),
   } };
 }
 
