@@ -779,7 +779,11 @@
     const pageMatches = expected => JSON.stringify(visibleNames()) === JSON.stringify(expected);
     check(pageMatches(expectedPages[0]), "First page changed entry order");
     const focusTarget = rows()[1].querySelector('[aria-label^="Delete "]');
+    const rowActions = focusTarget.closest(".row-actions");
+    if (document.activeElement && rows()[1].contains(document.activeElement)) document.activeElement.blur();
+    check(rowActions.getBoundingClientRect().width === 0, "Hidden row actions took width from the name");
     focusTarget.focus();
+    check(rowActions.getBoundingClientRect().width > 0, "Focused row action stayed hidden");
     const pagingViewport = focusTarget.closest("section");
     pagingViewport.scrollTop = pagingViewport.scrollHeight;
     check(pagingViewport.scrollTop > 0, "Wide page could not scroll");
