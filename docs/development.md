@@ -3,45 +3,65 @@
 How to build, run and test SocketSweep from source.
 
 ## Prerequisites
-1. **Node.js** (`^20.19.0`, `^22.13.0`, or `>=24`, including frontend lint tooling)
-2. **Rust** (v1.94+ with Cargo; native file locking for scan history)
-3. **Android NDK** (v26d or newer)
-4. **Android SDK / ADB** installed and added to your system `$PATH`.
-5. **Python 3** for building the daemon.
 
-## 1. Compile the C++ Daemon
-Cross-compile the daemon for `aarch64-linux-android`:
+1. **Node.js** `^20.19.0`, `^22.13.0`, or `>=24` (including frontend lint tooling)
+2. **Rust** 1.94+ with Cargo (native file locking for scan history)
+3. **Android NDK** r26d or newer
+4. **Android SDK platform-tools** (for `adb`)
+5. **Python 3** for building the daemon
+
+## 1. Build the phone daemon
+
 ```bash
-# Optional: uncomment and replace to override a configured or auto-detected NDK
+# Optional: override a configured or auto-detected NDK
 # export NDK="/path/to/your/android-ndk-r26d"
-
-# Build the daemon
 bash engine/build.sh
 ```
-On Windows, run `python engine/build_daemon.py`. This builds all four Android
-ABIs into `src-tauri/bin/`. See [Building the daemon](#building-the-daemon) for NDK
-lookup and single-ABI builds.
 
-## 2. Prepare ADB and install frontend dependencies
+On Windows, run `python engine/build_daemon.py` from the repository root.
 
-Copy `adb` (Windows: `adb.exe`, `AdbWinApi.dll`, `AdbWinUsbApi.dll`) from your
-Android SDK's `platform-tools` into `src-tauri/bin/`.
+The script prefers `NDK`, then `ANDROID_NDK_LATEST_HOME`, then `ANDROID_NDK_HOME`.
+If none is set, it searches configured and default Android SDK directories. An
+invalid configured path fails explicitly rather than selecting a different
+toolchain.
 
-From the repository root:
+By default it builds stripped binaries for all four Android ABIs and copies them
+into `src-tauri/bin/` (`daemon` for arm64-v8a, `daemon-<abi>` for the others),
+which Tauri bundles; the arm64 build is also left at `engine/daemon`. Pass `--abi arm64-v8a`, `--abi armeabi-v7a`, `--abi x86` or
+`--abi x86_64` to rebuild one. Rebuild after changing the daemon so local
+development uses the current protocol (v6). See [architecture](architecture.md)
+for ABIs, scan workers and the scan stream.
+
+## 2. Host ADB files and dependencies
+
+A fresh checkout needs the host platform-tools files before building or running
+Tauri; the app uses these bundled copies, not `adb` on your `PATH`. On Linux and
+macOS, copy the executable `adb` from your Android SDK's `platform-tools` to
+`src-tauri/bin/adb`. On Windows, copy `adb.exe`, `AdbWinApi.dll` and
+`AdbWinUsbApi.dll` to `src-tauri/bin/`; Tauri picks up the Windows resource list
+automatically.
 
 ```bash
 npm ci
 ```
 
-## 3. Run the App
+## 3. Run the app
+
 ```bash
 npm run tauri:dev
 ```
-*Ensure your Android device is plugged in via USB and **USB Debugging** is enabled.*
 
-This runs as "SocketSweep Dev", separate from an installed SocketSweep.
+Connect the phone over USB with USB debugging enabled.
 
-## 4. Run regression tests
+This runs as "SocketSweep Dev" (`com.mathcuber.socketsweep.dev`), separate from
+an installed SocketSweep: it has its own scan history and can run alongside it.
+`npm run tauri:test-app` builds the same identity as a standalone debug `.app`.
+Any debug build keeps its scan history apart from installed releases.
+
+Tagged builds use the `vX.Y.Z` Git tag as the release version. CI applies that
+version to the frontend package and Tauri configuration before packaging.
+
+## 4. Tests, lint and CI
 
 ```bash
 # macOS/Linux: compiles the host daemon and uses disposable local files
@@ -57,40 +77,6 @@ npm run lint
 npm run build
 cargo test --locked --manifest-path src-tauri/Cargo.toml --lib
 ```
-
-## Building the daemon
-
-On Windows, run `python engine/build_daemon.py` from the repository root.
-The script prefers `NDK`, then `ANDROID_NDK_LATEST_HOME`, then `ANDROID_NDK_HOME`.
-If none is set, it searches configured and default Android SDK directories. An invalid
-configured path fails explicitly rather than selecting a different toolchain.
-
-*This generates the stripped `daemon` binary in the `engine/` directory and
-copies it into `src-tauri/bin/daemon`, which Tauri bundles. Rebuild after changing
-the daemon so local development uses the current protocol (v6).*
-
-See [architecture](architecture.md) for ABIs, scan workers and the scan stream.
-
-## Host ADB files
-
-A fresh checkout requires the host Platform-Tools files before building or
-running Tauri. On Linux and macOS, copy the executable `adb` from your installed Android SDK's
-`platform-tools` directory to `src-tauri/bin/adb`. On Windows, copy
-`adb.exe`, `AdbWinApi.dll`, and `AdbWinUsbApi.dll` from the same
-`platform-tools` installation to `src-tauri/bin/`. Tauri picks up the
-Windows resource list automatically.
-
-## Development builds
-
-This runs as "SocketSweep Dev" (`com.mathcuber.socketsweep.dev`), separate from an
-installed SocketSweep: it has its own scan history and can run alongside it.
-`npm run tauri:test-app` builds the same identity as a standalone debug `.app`.
-Any debug build keeps its scan history apart from installed releases.
-
-Tagged builds use the `vX.Y.Z` Git tag as the release version. CI applies
-that version to the frontend package and Tauri configuration before packaging.
-
-## Tests, lint and CI
 
 Lint uses the recommended ESLint/TypeScript rules and React's hook-order and
 effect-dependency rules. Warnings fail the gate. It does not reformat files;

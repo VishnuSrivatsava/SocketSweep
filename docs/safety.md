@@ -6,8 +6,9 @@ nothing else. Uploads follow the same confinement rules; see
 
 The line-based protocol preserves spaces in filenames. Paths containing a
 newline, carriage return, or null byte are rejected before sending, so they
-cannot cause a different file to be deleted. Scan responses containing invalid
-UTF-8 filenames are also rejected rather than replacing filename bytes.
+cannot cause a different file to be deleted. A name that is not valid UTF-8 is shown with
+the odd bytes written as `\xHH`; that entry and everything below it can't be
+deleted, saved or hashed (see [scan stream](scan-stream.md)).
 
 Deletion is anchored to the directory opened for the successful scan. Child
 directories are opened one component at a time without following symlinks, and

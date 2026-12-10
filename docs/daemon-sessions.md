@@ -1,8 +1,9 @@
 # Owned daemon sessions
 
 Tracked in [#37](https://github.com/VishnuSrivatsava/SocketSweep/issues/37).
-Rebuild the Android daemon before using this startup path. The scan wire
-protocol remains version 3 with scan stream v1; the new startup flag is required
+Rebuild the Android daemon before using this startup path. This startup path
+was added without changing the protocol (then version 3, scan stream v1); the
+startup flag is required
 and there is no fallback to the old shared process/port.
 
 ## Ownership and lifetime

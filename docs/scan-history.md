@@ -129,7 +129,7 @@ The daemon pushes on the next connection. An older daemon still scans normally,
 but its unknown-command response disables history comparison instead of falling
 back to an unverified path. Check two stable scans, then (on a disposable test
 setup) aliases of the same directory and an alias retargeted to another root.
-The scan stream remains v1 and the authenticated session protocol remains v3.
+History was added without changing the scan stream (then v1) or the session protocol (then v3).
 
 Tracked in #36, adapting the history idea from
 [Shanmukh's fork](https://github.com/ksaishanmukh/SocketSweep/tree/d677b530e00dec75c305fc56318720aa8c161692)

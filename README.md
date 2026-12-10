@@ -20,7 +20,8 @@ SocketSweep skips MTP. It runs a small scanner on the phone over ADB and sends
 the results back over the USB cable. On a Galaxy S24 Ultra it scanned 93,239
 files (51 GB) in 7.7 seconds
 ([recorded timings](https://github.com/VishnuSrivatsava/SocketSweep/issues/2#issuecomment-6640521775)).
-Times vary with what is on the phone and how busy it is.
+Times vary with storage contents, device load and cache state; the scan in the
+screenshot above took 13.7 seconds.
 
 ## Demo
 
@@ -40,9 +41,9 @@ Times vary with what is on the phone and how busy it is.
 | Linux | AppImage, `.deb` |
 
 Get them from the [latest release](https://github.com/VishnuSrivatsava/SocketSweep/releases/latest).
-Your phone needs Android 12 or newer. On macOS, if the app is reported as
-damaged, see [install notes](docs/install.md#macos-note), which also cover
-updates and Arch Linux.
+Your phone needs Android 12 or newer. See [install notes](docs/install.md)
+for the macOS "app is damaged" fix, AppImage updates, Arch Linux and Windows
+upgrades.
 
 ## Use
 
@@ -52,10 +53,13 @@ updates and Arch Linux.
 2. Connect the phone with a data cable and open SocketSweep. Approve
    **Allow USB debugging?** on the phone.
 3. Pick the phone under **Android device** (click **Refresh** if it is missing)
-   and click **Connect Device**. The scan starts on its own.
+   and click **Connect Device**. The scan starts on its own; **Rescan** runs it
+   again.
 
-Nothing is installed on the phone and root is not needed. The scanner is removed
-when you disconnect.
+Nothing is installed on the phone, and there is no Wi-Fi setup or root needed.
+A small scanner (under 1 MB) runs from a temporary folder while connected.
+Clicking **Disconnect** or quitting removes it; if the cable is pulled first, the
+next connection cleans it up. See [daemon sessions](docs/daemon-sessions.md).
 
 <div align="center">
   <img src="assets/ui.png" alt="SocketSweep setup with a Galaxy S24 Ultra ready to connect" width="45%" />
@@ -64,24 +68,27 @@ when you disconnect.
 
 ## Features
 
-- **Storage map and folders:** click a block or folder to drill in. Delete,
-  save to the computer, or [upload](docs/upload.md) into a folder from its row.
-- **Largest files**, **[file types](docs/file-types.md)** and
-  **[search](docs/search.md)** across the whole scan.
+- **Storage map and folders:** click a block or folder to drill in. Hover a
+  row to delete it, [save it to the computer](docs/file-transfer.md), or
+  [upload](docs/upload.md) files into a folder.
+- **[Largest files](docs/largest-files.md)** and
+  **[file types](docs/file-types.md)** across the whole scan.
+- **[Search](docs/search.md)** the whole scan or one folder. Selected results
+  can be deleted, saved, or **[archived](docs/archive.md)**: copied to the
+  computer, checked, then deleted from the phone.
 - **[Safe to clear](docs/cleanup.md):** WhatsApp sent media, Telegram downloads,
   thumbnails, trash and old installers, with why each is usually safe.
 - **[Duplicates](docs/duplicates.md):** identical files, compared on the phone
   without copying them off.
-- **[Archive](docs/archive.md):** copy files to the computer, then delete each
-  from the phone once its copy is checked.
-- **[Package folders](docs/package-folders.md):** app folders grouped by package.
+- **[Package folders](docs/package-folders.md):** app data folders
+  (`Android/data`, `obb`, `media`) grouped by package ID.
 - **[Scan history](docs/scan-history.md):** what changed since the last scan.
 - **[Several phones](docs/device-selection.md)** at once, each in its own tab.
 - **[Root scans](docs/root-scans.md):** read-only scans of `/data` or `/` on a
   rooted phone.
 
-Deletes and uploads stay inside the scanned folder and never follow links. See
-[deletion safety](docs/safety.md).
+Every file operation stays inside the scanned folder and never follows links.
+See [deletion safety](docs/safety.md).
 
 ## Troubleshooting
 
@@ -96,7 +103,8 @@ More in [troubleshooting](docs/troubleshooting.md).
 
 ## Build from source
 
-You need Node.js, Rust 1.94+, the Android NDK (r26d+), ADB and Python 3.
+You need Node.js (`^20.19.0`, `^22.13.0` or `>=24`), Rust 1.94+, the Android
+NDK (r26d+), Android platform-tools and Python 3.
 
 ```bash
 bash engine/build.sh      # build the phone scanner (Windows: python engine/build_daemon.py)
@@ -104,7 +112,8 @@ npm ci
 npm run tauri:dev
 ```
 
-Copy `adb` from your Android SDK's `platform-tools` into `src-tauri/bin/` first.
+First copy `adb` from your Android SDK's `platform-tools` into `src-tauri/bin/`
+(on Windows: `adb.exe`, `AdbWinApi.dll` and `AdbWinUsbApi.dll`).
 [Development](docs/development.md) covers tests, CI and the details;
 [architecture](docs/architecture.md) explains how the pieces fit.
 

@@ -1,7 +1,7 @@
 # Architecture
 
 SocketSweep pushes a small C++ daemon to the phone over ADB, talks to it over a
-forwarded TCP port, and shows the results in a Tauri (Rust + React) app.
+forwarded TCP port, and shows the results in a Tauri 2 (Rust) app with a React 19 frontend.
 The pattern comes from [scrcpy](https://github.com/Genymobile/scrcpy).
 
 SocketSweep has three layers:
@@ -56,7 +56,7 @@ sequenceDiagram
     
     %% Scan Phase
     U->>R: invoke("run_scan", { serial, path, scanId, onProgress })
-    R->>D: TCP Send: `SCAN_STREAM /sdcard\n`
+    R->>D: TCP Send: `SCAN_DETAIL /sdcard\n`
     Note over D: Bounded POSIX Traversal
     loop During traversal
         D-->>R: Length-prefixed entry batches

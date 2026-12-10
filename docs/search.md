@@ -17,8 +17,9 @@ retyping the query. Changing scope starts at the first page.
   can never contribute a partial-byte match.
 - Names are never trimmed, normalized, or locale-collated. A query with
   leading/trailing spaces only matches names that contain those spaces.
-- The stream contract guarantees stored names are valid UTF-8, so displayed
-  names are the raw names. Full paths shown under each result are
+- Names that are valid UTF-8 are shown as they are. A name with other bytes
+  shows each such byte as `\xHH`, and search matches that shown form (see
+  [scan stream](scan-stream.md)). Full paths shown under each result are
   reconstructed by Rust from validated names, exactly as browsing shows them.
 - An empty query is rejected. A query longer than 255 bytes is rejected:
   the stream decoder rejects entry names over 255 bytes, so nothing can match.
