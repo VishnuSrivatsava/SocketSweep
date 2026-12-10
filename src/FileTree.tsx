@@ -153,27 +153,31 @@ function FileRow({ row, open, busy, active, onNuke, onExport, onUpload, onZoom, 
     {isDir ? <button className="flex items-center gap-2 min-w-0 flex-1 text-left" disabled={busy}
       tabIndex={active ? 0 : -1} aria-expanded={open} aria-busy={loading} onClick={() => toggle(node.id)}>{label}</button>
       : <span className="flex items-center gap-2 min-w-0 flex-1 text-left">{label}</span>}
-    {isDir && <button disabled={busy} tabIndex={active ? 0 : -1} onClick={() => onZoom(node.id)}
-      className="opacity-0 group-hover:opacity-100 focus:opacity-100 mr-2 px-2 py-1 rounded text-[10px] uppercase font-bold bg-accent-500/10 text-accent-400 border border-accent-500/20">Zoom</button>}
     <span className="hidden sm:inline w-24 text-right text-xs text-zinc-500 flex-shrink-0"
       title={isDir ? "Newest change inside this folder" : "Last modified"}>{formatModified(node.modified)}</span>
     <SizeBar ratio={parentSize > 0 ? node.size / parentSize : 0} />
     <span className="w-20 text-right text-xs font-mono text-zinc-500 flex-shrink-0">{formatBytes(node.size)}</span>
+    {/* Actions take no width until the row is hovered or one of them has
+        focus, so names keep the room the hidden buttons used to hold. */}
+    <span className="row-actions flex items-center flex-shrink-0 max-w-0 overflow-hidden group-hover:max-w-none group-focus-within:max-w-none">
+    {isDir && <button disabled={busy} tabIndex={active ? 0 : -1} onClick={() => onZoom(node.id)}
+      className="ml-1 px-2 py-1 rounded-md text-[10px] uppercase font-bold bg-accent-500/10 text-accent-400 border border-accent-500/20">Zoom</button>}
     {!isDir && depth > 0 && !node.escaped_path && <button disabled={busy} tabIndex={active ? 0 : -1} onClick={() => onExport(node.id, node.name, node.size)}
       title={`Save ${node.name}`} aria-label={`Save ${node.name}`}
-      className="opacity-0 group-hover:opacity-100 focus:opacity-100 ml-1 px-2 py-1 rounded-md bg-accent-500/10 border border-accent-500/20 text-accent-400 text-[10px] uppercase font-bold flex items-center gap-1">
+      className="ml-1 px-2 py-1 rounded-md bg-accent-500/10 border border-accent-500/20 text-accent-400 text-[10px] uppercase font-bold flex items-center gap-1">
       <span className="hidden sm:inline">Save</span>
     </button>}
     {isDir && node.can_upload && onUpload && <button disabled={busy} tabIndex={active ? 0 : -1} onClick={() => onUpload(node.id, node.name)}
       title={`Upload files into ${node.name}`} aria-label={`Upload files into ${node.name}`}
-      className="opacity-0 group-hover:opacity-100 focus:opacity-100 ml-1 px-2 py-1 rounded-md bg-accent-500/10 border border-accent-500/20 text-accent-400 text-[10px] uppercase font-bold flex items-center gap-1">
+      className="ml-1 px-2 py-1 rounded-md bg-accent-500/10 border border-accent-500/20 text-accent-400 text-[10px] uppercase font-bold flex items-center gap-1">
       <span className="hidden sm:inline">Upload</span>
     </button>}
     {depth > 0 && node.can_delete && <button disabled={busy} tabIndex={active ? 0 : -1} onClick={event => onNuke(node.id, event.currentTarget)}
       title={`Delete ${node.name}`} aria-label={`Delete ${node.name}`}
-      className="btn-nuke opacity-0 group-hover:opacity-100 focus:opacity-100 ml-1 px-2 py-1 rounded-md bg-danger-600/20 border border-danger-500/30 text-danger-400 hover:bg-danger-500/30 text-[10px] uppercase font-bold flex items-center gap-1">
+      className="btn-nuke ml-1 px-2 py-1 rounded-md bg-danger-600/20 border border-danger-500/30 text-danger-400 hover:bg-danger-500/30 text-[10px] uppercase font-bold flex items-center gap-1">
       <IconNuke /><span className="hidden sm:inline">Delete</span>
     </button>}
+    </span>
   </div>;
 }
 
