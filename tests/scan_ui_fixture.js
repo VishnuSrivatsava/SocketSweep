@@ -141,7 +141,7 @@
       calls.push({ command, args });
       // Every scan-scoped command must name the phone this window connected.
       if (["delete_item", "delete_items", "export_file", "export_files", "get_scan_view", "get_scan_node", "get_largest_files", "get_file_types",
-        "get_app_usage", "get_search_results", "get_scan_comparison"].includes(command)) {
+        "get_app_usage", "get_search_results", "get_scan_comparison", "get_cleanup"].includes(command)) {
         check(args.serial === activeDevice, `${command} targeted ${args.serial}, not the connected ${activeDevice}`);
       }
       if (command === "list_devices") {
@@ -228,6 +228,20 @@
           return new Promise(resolve => { resolveApps = () => resolve(JSON.stringify(response)); });
         }
         return JSON.stringify(response);
+      }
+      if (command === "get_cleanup") {
+        // The folder stands in for WhatsApp Sent media, the last two
+        // remaining top-level files for Android trash.
+        const stats = summary();
+        const folders = rootChildren.filter(item => item.type === "directory").slice(0, 1);
+        const files = rootChildren.filter(item => item.type === "file").slice(-2);
+        const group = (rule, items) => ({ rule, title: { whatsapp_sent: "WhatsApp sent media", trashed: "Android trash" }[rule] ?? rule,
+          reason: `Fixture reason for ${rule}`, count: items.length, size: items.reduce((sum, item) => sum + item.size, 0),
+          items: items.map(item => detail(item.id)) });
+        return JSON.stringify({ ...scope(), total_size: stats.total_size, groups: [
+          group("whatsapp_sent", folders), group("telegram_media", []), group("thumbnails", []),
+          group("trashed", files), group("old_apk", []),
+        ] });
       }
       if (command === "get_file_types") {
         if (failTypes) { failTypes = false; throw "Fixture file-type query failure"; }
@@ -414,7 +428,7 @@
   const report = (passed, error) => {
     const output = document.createElement("pre");
     output.id = "scan-test-report";
-    output.textContent = JSON.stringify({ fixture: "scan-ui", passed, error, ipc_calls: calls.length, wide_paging: widePaging, expanded_tree: expandedTree, checks: passed ? ["offline fonts under CSP", "bounded collapsed discovery diagnostics", "discovery retry recovery", "setup alignment", "result fonts", "file label semantics", "usable file workspace", "keyboard storage map visibility", "file view sort, age filter and dates", "collapsible diagnostics", "complete paging", "directory paging focus and retries", "expanded-tree row growth and keyboard focus", "first-scan comparison", "unchanged comparison after rescan", "deletion delta comparison", "cross-device comparison isolation", "bounded package-folder paging and coverage", "analysis paging keyboard focus", "package query retries and stale replies", "bounded file-type totals", "file-type retry and malformed response", "file-type generation and deletion revision", "file-type coverage and empty scan", "file-type drilldown paging, keyboard and revision", "bounded largest files", "late largest response", "largest query retry", "malformed largest response recovery", "largest ID-only deletion", "largest read-only guards", "largest folder navigation without rescanning", "bounded search results", "scoped search selection", "search page selection", "late search response", "search retry and malformed response", "search ID-only deletion", "bulk search save", "bulk search deletion review", "archive review, progress and partial report", "duplicate check, keep choice and reviewed deletion", "read-only search deletion disabled", "late zoom", "Other tile", "stale confirmation", "exact confirmation whitespace", "reachable long-path confirmation", "native modal keyboard focus and cancellation", "ID-only deletion", "revision refresh", "partial failure", "read-only", "acknowledged shutdown", "unconfirmed shutdown", "reconnect", "stop action ordering", "duplicate rescan guard", "rescan failure recovery", "rescan cancellation recovery", "toast dismissal integration", "bounded diagnostic integration"] : undefined });
+    output.textContent = JSON.stringify({ fixture: "scan-ui", passed, error, ipc_calls: calls.length, wide_paging: widePaging, expanded_tree: expandedTree, checks: passed ? ["offline fonts under CSP", "bounded collapsed discovery diagnostics", "discovery retry recovery", "setup alignment", "result fonts", "file label semantics", "usable file workspace", "keyboard storage map visibility", "file view sort, age filter and dates", "collapsible diagnostics", "complete paging", "directory paging focus and retries", "expanded-tree row growth and keyboard focus", "first-scan comparison", "unchanged comparison after rescan", "deletion delta comparison", "cross-device comparison isolation", "bounded package-folder paging and coverage", "analysis paging keyboard focus", "package query retries and stale replies", "bounded file-type totals", "file-type retry and malformed response", "file-type generation and deletion revision", "file-type coverage and empty scan", "file-type drilldown paging, keyboard and revision", "bounded largest files", "late largest response", "largest query retry", "malformed largest response recovery", "largest ID-only deletion", "largest read-only guards", "largest folder navigation without rescanning", "bounded search results", "scoped search selection", "search page selection", "late search response", "search retry and malformed response", "search ID-only deletion", "bulk search save", "bulk search deletion review", "archive review, progress and partial report", "safe-to-clear rules, review and folder links", "duplicate check, keep choice and reviewed deletion", "read-only search deletion disabled", "late zoom", "Other tile", "stale confirmation", "exact confirmation whitespace", "reachable long-path confirmation", "native modal keyboard focus and cancellation", "ID-only deletion", "revision refresh", "partial failure", "read-only", "acknowledged shutdown", "unconfirmed shutdown", "reconnect", "stop action ordering", "duplicate rescan guard", "rescan failure recovery", "rescan cancellation recovery", "toast dismissal integration", "bounded diagnostic integration"] : undefined });
     document.body.append(output);
     void fetch("/report", { method: "POST", body: output.textContent }).then(() => {
       if (passed) location.replace("/tests/toast_lifecycle_fixture.html");
@@ -1192,6 +1206,32 @@
       "The frontend deleted archived files itself");
     button("Storage map").click();
     await waitFor(() => rows().length === 129, "Map missing after search");
+
+    // Safe to clear: matches are listed per rule with a reason, and a
+    // selection goes through the same reviewed bulk delete as IDs only.
+    button("Safe to clear").click();
+    const cleanupGroups = () => [...document.querySelectorAll("[data-cleanup-rule]")];
+    await waitFor(() => cleanupGroups().length === 2, "Clearable groups missing");
+    check(cleanupGroups().map(group => group.dataset.cleanupRule).join() === "whatsapp_sent,trashed", "Empty rules were shown");
+    check(cleanupGroups()[1].textContent.includes("Fixture reason for trashed") && cleanupGroups()[1].textContent.includes("2 items"),
+      "Rule reason or count missing");
+    check(!calls.some(call => call.command === "delete_items" && call.args.nodeIds.includes(1)), "Opening the view deleted something");
+    const trashLabels = [...cleanupGroups()[1].querySelectorAll('[aria-label^="Delete "]')].map(item => item.getAttribute("aria-label"));
+    [...cleanupGroups()[1].querySelectorAll("button")].find(item => item.textContent === "Select these").click();
+    await waitFor(() => document.querySelector("#cleanup-selection-count")?.textContent === "2 items selected", "Rule selection missing");
+    const deletesBeforeCleanup = calls.filter(call => call.command === "delete_items").length;
+    button("Delete selected").click();
+    await waitFor(() => button("NUKE 2 ITEMS"), "Cleanup review dialog missing");
+    check(calls.filter(call => call.command === "delete_items").length === deletesBeforeCleanup, "Cleanup deleted before review");
+    button("NUKE 2 ITEMS").click();
+    await waitFor(() => trashLabels.every(label => !document.querySelector(`[aria-label="${label}"]`))
+      && cleanupGroups().length === 2 && !document.querySelector("#cleanup-selection-count")?.textContent, "Cleanup list did not refresh after the delete");
+    const cleanupDelete = calls.filter(call => call.command === "delete_items").at(-1);
+    check(calls.filter(call => call.command === "delete_items").length === deletesBeforeCleanup + 1
+      && cleanupDelete.args.nodeIds.length === 2, "Cleanup delete was not one ID-only request");
+    // A matched file's link opens its folder (here the scan root) in the map.
+    [...cleanupGroups()[1].querySelectorAll("button")].find(item => item.textContent === "Show folder").click();
+    await waitFor(() => !cleanupGroups().length && rows().length === 129, "Show folder did not open the file's folder");
 
     // Duplicates: the phone compares, the list offers a copy to keep per set,
     // and the extra copies go through the same reviewed bulk delete as IDs.

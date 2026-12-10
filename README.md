@@ -115,6 +115,11 @@ review the rest before deleting. See [how files are compared](docs/duplicates.md
 deletes each from the phone only after its copy is checked against the phone.
 See [what is checked and what stays](docs/archive.md).
 
+**Safe to clear** lists WhatsApp sent media, Telegram downloads, gallery
+thumbnails, Android trash and old installers in Download, each with its size
+and why it is usually safe to remove. Anything you pick goes through the same
+reviewed delete. See [the exact rules](docs/cleanup.md).
+
 The Package folders view groups scanned app-related folders by package ID.
 See [coverage and recognized paths](docs/package-folders.md) for its limits.
 

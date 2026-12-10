@@ -9,6 +9,8 @@ use std::io::Write;
 use std::sync::Arc;
 use std::time::Instant;
 
+mod cleanup;
+
 pub const PAGE_SIZE: usize = 128;
 pub const MAX_LARGEST_FILES: usize = 100;
 /// A search needle longer than any stored name cannot match: the stream

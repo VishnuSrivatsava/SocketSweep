@@ -864,6 +864,11 @@ fn get_search_results(
 }
 
 #[tauri::command(async)]
+fn get_cleanup(serial: String, generation: String, revision: u32) -> Result<String, String> {
+    with_catalog(&serial, |catalog| catalog.cleanup_json(&generation, revision))
+}
+
+#[tauri::command(async)]
 fn get_scan_comparison(serial: String, generation: String, revision: u32) -> Result<String, String> {
     with_catalog(&serial, |catalog| scan_history::comparison_json(catalog, &generation, revision))
 }
@@ -1464,6 +1469,7 @@ pub fn run() {
             get_file_types,
             get_app_usage,
             get_search_results,
+            get_cleanup,
             get_scan_comparison,
         ])
         .build(tauri::generate_context!())
