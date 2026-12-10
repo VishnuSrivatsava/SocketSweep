@@ -9,6 +9,7 @@
   let readOnly = false;
   let scanRoot = "/fixture";
   let delayedZoom = true;
+  let delayedFilteredView = false;
   let slowDiscovery = false;
   let holdView = false;
   let releaseView;
@@ -339,6 +340,7 @@
         if (failView) { failView = false; throw Error("Directory page fixture failure"); }
         if (holdView) { holdView = false; await new Promise(resolve => { releaseView = resolve; }); }
         if (args.nodeId === 1 && delayedZoom) { delayedZoom = false; await pause(300); }
+        if (args.options?.older_than_days && delayedFilteredView) { delayedFilteredView = false; await pause(400); }
         return response;
       }
       if (command === "get_scan_node") {
@@ -1398,8 +1400,19 @@
     check(JSON.stringify(fileViewCalls().at(-1).args.options) === JSON.stringify({ sort: "name", older_than_days: 365 }), "Age filter options wrong");
     check(localStorage.getItem("socketsweep.fileView.v1") === JSON.stringify({ sort: "name", olderThanDays: 365 }), "File view choice was not saved");
     chooseFileView(fileAgeSelect, "");
+    await waitFor(() => !document.body.textContent.includes("Nothing in this folder matches the age filter.")
+      && JSON.stringify(fileViewCalls().at(-1).args.options) === JSON.stringify({ sort: "name", older_than_days: null }), "Clearing the age filter was not requested");
     chooseFileView(fileSortSelect, "size");
-    await waitFor(() => rows().length === rowsBeforeFileView && fileViewCalls().at(-1).args.options === null, "Default file view did not come back");
+    await waitFor(() => rows().length === rowsBeforeFileView && fileViewCalls().at(-1).args.options === null,
+      () => `Default file view did not come back: ${rows().length} of ${rowsBeforeFileView} rows, last options ${JSON.stringify(fileViewCalls().at(-1).args.options)}`, 8000);
+    // Two quick changes: the filtered reply arrives last, but the latest choice wins.
+    delayedFilteredView = true;
+    chooseFileView(fileAgeSelect, "365");
+    chooseFileView(fileAgeSelect, "");
+    await pause(600);
+    check(!delayedFilteredView, "The filtered view was never requested");
+    check(rows().length === rowsBeforeFileView && !document.body.textContent.includes("Nothing in this folder matches the age filter."),
+      "A late reply for an earlier file view replaced the current one");
     check(localStorage.getItem("socketsweep.fileView.v1") === JSON.stringify({ sort: "size", olderThanDays: null }), "Default choice was not saved");
 
     for (const invalidPath of ["object", "outside"]) {
