@@ -101,3 +101,10 @@ exercise comparison/cancellation and, on non-root Unix hosts, fake ADB with a
 real host-built daemon, checking successful and failed experiment cleanup.
 The live experiment is an ignored Rust test requiring explicit environment
 opt-in; invoke it through the wrapper, not by running all ignored tests.
+
+## Recorded result
+
+On a Samsung Galaxy S24 Ultra, a 30,000-file synthetic tree took 4.51 s with
+one worker and 2.95 s with two. Four workers (the app default) and eight were
+no faster, at 3.61 s and 3.52 s, within run-to-run variance on that tree.
+[Worker-scaling record](https://github.com/VishnuSrivatsava/SocketSweep/issues/46#issuecomment-6695374231).

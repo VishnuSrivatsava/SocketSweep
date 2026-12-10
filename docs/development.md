@@ -1,6 +1,62 @@
 # Development
 
-Details behind the short build steps in the README.
+How to build, run and test SocketSweep from source.
+
+## Prerequisites
+1. **Node.js** (`^20.19.0`, `^22.13.0`, or `>=24`, including frontend lint tooling)
+2. **Rust** (v1.94+ with Cargo; native file locking for scan history)
+3. **Android NDK** (v26d or newer)
+4. **Android SDK / ADB** installed and added to your system `$PATH`.
+5. **Python 3** for building the daemon.
+
+## 1. Compile the C++ Daemon
+Cross-compile the daemon for `aarch64-linux-android`:
+```bash
+# Optional: uncomment and replace to override a configured or auto-detected NDK
+# export NDK="/path/to/your/android-ndk-r26d"
+
+# Build the daemon
+bash engine/build.sh
+```
+On Windows, run `python engine/build_daemon.py`. This builds all four Android
+ABIs into `src-tauri/bin/`. See [Building the daemon](#building-the-daemon) for NDK
+lookup and single-ABI builds.
+
+## 2. Prepare ADB and install frontend dependencies
+
+Copy `adb` (Windows: `adb.exe`, `AdbWinApi.dll`, `AdbWinUsbApi.dll`) from your
+Android SDK's `platform-tools` into `src-tauri/bin/`.
+
+From the repository root:
+
+```bash
+npm ci
+```
+
+## 3. Run the App
+```bash
+npm run tauri:dev
+```
+*Ensure your Android device is plugged in via USB and **USB Debugging** is enabled.*
+
+This runs as "SocketSweep Dev", separate from an installed SocketSweep.
+
+## 4. Run regression tests
+
+```bash
+# macOS/Linux: compiles the host daemon and uses disposable local files
+python3 -m unittest discover -s tests -v
+
+# Frontend helper tests; no app or connected device required
+npm test
+
+# Frontend, browser fixtures, Node helpers, and Vite/ESLint configuration
+npm run lint
+
+# Build the frontend first when testing from a clean checkout
+npm run build
+cargo test --locked --manifest-path src-tauri/Cargo.toml --lib
+```
 
 ## Building the daemon
 
