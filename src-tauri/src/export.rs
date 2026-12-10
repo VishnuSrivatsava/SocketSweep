@@ -212,9 +212,11 @@ fn read_header(stream: &mut TcpStream, idle: Duration) -> Result<ReadHeader, Str
         if Instant::now() >= deadline {
             return Err("Device connection lost. Reconnect and retry.".into());
         }
+        // A socket the phone or Cancel already closed can refuse this (macOS
+        // says EINVAL); that is a lost connection, not an error to show raw.
         stream
             .set_read_timeout(Some(idle))
-            .map_err(|e| e.to_string())?;
+            .map_err(|_| "Device connection lost. Reconnect and retry.".to_string())?;
         match stream.read(&mut byte) {
             Ok(0) => return Err("Device connection lost. Reconnect and retry.".into()),
             Ok(_) => {
@@ -279,7 +281,7 @@ fn read_daemon_file(
         .map_err(|_| "Device connection lost. Reconnect and retry.".to_string())?;
     stream
         .set_write_timeout(Some(EXPORT_CONNECT_TIMEOUT))
-        .map_err(|e| e.to_string())?;
+        .map_err(|_| "Device connection lost. Reconnect and retry.".to_string())?;
     {
         // Publish the socket so cancellation can unblock a parked read.
         let mut active = crate::ACTIVE_EXPORTS
@@ -289,7 +291,7 @@ fn read_daemon_file(
             return Err("Export cancelled".into());
         }
         if let Some(active) = active.get_mut(export_id) {
-            active.socket = Some(stream.try_clone().map_err(|e| e.to_string())?);
+            active.socket = Some(stream.try_clone().map_err(|_| "Device connection lost. Reconnect and retry.".to_string())?);
         }
     }
     stream
@@ -321,7 +323,7 @@ fn read_daemon_file(
     while copied < size {
         stream
             .set_read_timeout(Some(idle))
-            .map_err(|e| e.to_string())?;
+            .map_err(|_| unless_cancelled("Device connection lost. Reconnect and retry.".to_string()))?;
         let want = usize::try_from(size - copied)
             .unwrap_or(EXPORT_CHUNK_BYTES)
             .min(EXPORT_CHUNK_BYTES);

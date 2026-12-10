@@ -128,13 +128,15 @@ impl Transfer<'_> {
     fn connect(&self) -> Result<TcpStream, String> {
         self.check_cancelled()?;
         let stream = TcpStream::connect_timeout(&self.binding.address, CONNECT_TIMEOUT).map_err(|_| LOST.to_string())?;
-        stream.set_write_timeout(Some(IDLE_TIMEOUT)).map_err(|e| e.to_string())?;
-        stream.set_read_timeout(Some(IDLE_TIMEOUT)).map_err(|e| e.to_string())?;
+        // A socket the phone already closed can refuse these calls (macOS says
+        // EINVAL); that is a lost connection, not an error to show raw.
+        stream.set_write_timeout(Some(IDLE_TIMEOUT)).map_err(|_| self.lost())?;
+        stream.set_read_timeout(Some(IDLE_TIMEOUT)).map_err(|_| self.lost())?;
         // Publish the socket so Cancel can unblock a parked write or read.
         let mut active = crate::ACTIVE_EXPORTS.lock().map_err(|_| "Upload state is unavailable")?;
         self.check_cancelled()?;
         if let Some(active) = active.get_mut(self.upload_id) {
-            active.socket = Some(stream.try_clone().map_err(|e| e.to_string())?);
+            active.socket = Some(stream.try_clone().map_err(|_| self.lost())?);
         }
         Ok(stream)
     }
@@ -159,7 +161,7 @@ impl Transfer<'_> {
         let mtime = mtime.map_or_else(|| "-".to_string(), |seconds| seconds.to_string());
         let payload = crate::command_payload(&format!("PUT {size} {mtime} {target}"), &self.binding.token)?;
         stream.write_all(payload.as_bytes()).map_err(|_| self.lost())?;
-        let mut reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
+        let mut reader = BufReader::new(stream.try_clone().map_err(|_| self.lost())?);
         let reply = read_reply(&mut reader).map_err(|error| if self.cancelled.load(Ordering::SeqCst) { CANCELLED.into() } else { error })?;
         match reply.status.as_str() {
             "ready" => {}
@@ -182,7 +184,7 @@ impl Transfer<'_> {
             progress("transferring", sent)?;
         }
         progress("committing", sent)?;
-        stream.set_read_timeout(Some(PUBLISH_TIMEOUT)).map_err(|e| e.to_string())?;
+        stream.set_read_timeout(Some(PUBLISH_TIMEOUT)).map_err(|_| self.lost())?;
         let reply = read_reply(&mut reader).map_err(|error| if self.cancelled.load(Ordering::SeqCst) { CANCELLED.into() } else { error })?;
         match reply.status.as_str() {
             "ok" if reply.size == Some(size) => Ok(Attempt::Uploaded),
@@ -441,7 +443,7 @@ mod tests {
         std::fs::write(&file, vec![7_u8; 3 * CHUNK_BYTES]).unwrap();
         let phone = Phone::start(&[], None, Some(CHUNK_BYTES));
         let error = upload(&phone, std::slice::from_ref(&file), "upload-lost", &AtomicBool::new(false)).unwrap_err();
-        assert!(error == LOST || error.starts_with("Cannot"), "{error}");
+        assert_eq!(error, LOST);
         assert!(phone.files.lock().unwrap().is_empty());
         let phone = Phone::start(&[], None, None);
         assert_eq!(upload(&phone, &[file], "upload-cancel", &AtomicBool::new(true)).unwrap_err(), CANCELLED);
