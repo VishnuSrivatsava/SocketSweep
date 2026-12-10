@@ -44,9 +44,9 @@ This is because **MTP (Media Transfer Protocol)** — the protocol your OS uses 
 
 ## ⚡ How Fast?
 
-In one `/sdcard` scan on a **Samsung Galaxy S24 Ultra**, the daemon reported **7.99 seconds** of traversal for **93,194 files**. Scan time varies with storage contents, device load, and cache state. [Recorded scan timings](https://github.com/VishnuSrivatsava/SocketSweep/issues/2#issuecomment-6640521775)
+In the `/sdcard` scan shown below on a **Samsung Galaxy S24 Ultra**, SocketSweep read **93,239 files (51 GB) in 7.7 seconds**. Scan time varies with storage contents, device load, and cache state; repeat runs on the same phone land in the same range ([recorded scan timings](https://github.com/VishnuSrivatsava/SocketSweep/issues/2#issuecomment-6640521775)).
 
-Traversal scales with worker count: on a **Samsung Galaxy S24 Ultra**, a 30,000-file synthetic tree measured **4.51 s → 2.95 s** going from one to two daemon workers, with four (the app default) and eight workers within measurement variance. [Worker-scaling record](https://github.com/VishnuSrivatsava/SocketSweep/issues/46#issuecomment-6693791408) — reproduce it yourself with the [scan worker benchmark](docs/scan-benchmark.md).
+Traversal scales with worker count: on a **Samsung Galaxy S24 Ultra**, a 30,000-file synthetic tree measured **4.51 s → 2.95 s** going from one to two daemon workers, with four (the app default) and eight workers within measurement variance. [Worker-scaling record](https://github.com/VishnuSrivatsava/SocketSweep/issues/46#issuecomment-6695374231) — reproduce it yourself with the [scan worker benchmark](docs/scan-benchmark.md).
 
 Measure ADB and MTP file copy throughput separately using the [transfer benchmark](docs/file-transfer.md).
 
@@ -58,7 +58,7 @@ Measure ADB and MTP file copy throughput separately using the [transfer benchmar
   <img src="assets/ui.png" alt="SocketSweep device setup" width="45%" />
   <img src="assets/tree.png" alt="SocketSweep storage analysis" width="45%" />
   <br />
-  <p><em>Left: Connection Dashboard | Right: Interactive Treemap — click any block to drill down</em></p>
+  <p><em>Left: Device setup | Right: Interactive Treemap — click any block to drill down</em></p>
 </div>
 
 ---
@@ -462,4 +462,4 @@ SocketSweep is released under the **GNU General Public License v3.0**. See the [
 
 ## 👋 Author
 
-Built by **Vishnu Srivatsava**. Inspired by the architecture of [scrcpy](https://github.com/Genymobile/scrcpy). Currently looking for Backend / Systems Engineering roles. Feel free to reach out on [LinkedIn](https://www.linkedin.com/in/vishnu-srivatsava-642222238/) or via [email](mailto:vishnusrivatsava@gmail.com).
+Built by **Vishnu Srivatsava**. Inspired by the architecture of [scrcpy](https://github.com/Genymobile/scrcpy). Currently looking for Backend / Systems Engineering roles. Feel free to reach out on [LinkedIn](https://www.linkedin.com/in/vishnusrivatsava/) or via [email](mailto:vishnusrivatsava@gmail.com).
