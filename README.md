@@ -44,9 +44,9 @@ This is because **MTP (Media Transfer Protocol)** — the protocol your OS uses 
 
 ## ⚡ How Fast?
 
-In the `/sdcard` scan shown below on a **Samsung Galaxy S24 Ultra**, SocketSweep read **93,239 files (51 GB) in 7.7 seconds**. Scan time varies with storage contents, device load, and cache state; repeat runs on the same phone land in the same range ([recorded scan timings](https://github.com/VishnuSrivatsava/SocketSweep/issues/2#issuecomment-6640521775)).
+In the `/sdcard` scan shown below on a **Samsung Galaxy S24 Ultra**, SocketSweep scanned **93,239 files (51 GB) in 7.7 seconds** with its default four workers. A later run on the same phone took 7.99 s for 93,194 files ([recorded scan timings](https://github.com/VishnuSrivatsava/SocketSweep/issues/2#issuecomment-6640521775)). Both figures are the phone-side scan time the app shows; scan time varies with storage contents, device load, and cache state.
 
-Traversal scales with worker count: on a **Samsung Galaxy S24 Ultra**, a 30,000-file synthetic tree measured **4.51 s → 2.95 s** going from one to two daemon workers, with four (the app default) and eight workers within measurement variance. [Worker-scaling record](https://github.com/VishnuSrivatsava/SocketSweep/issues/46#issuecomment-6695374231) — reproduce it yourself with the [scan worker benchmark](docs/scan-benchmark.md).
+Traversal scales with worker count: on a **Samsung Galaxy S24 Ultra**, a 30,000-file synthetic tree measured **4.51 s → 2.95 s** going from one to two daemon workers. Four (the app default) and eight workers were no faster, at 3.61 s and 3.52 s, within run-to-run variance on that tree. [Worker-scaling record](https://github.com/VishnuSrivatsava/SocketSweep/issues/46#issuecomment-6695374231) — reproduce it yourself with the [scan worker benchmark](docs/scan-benchmark.md).
 
 Measure ADB and MTP file copy throughput separately using the [transfer benchmark](docs/file-transfer.md).
 
@@ -66,7 +66,7 @@ Measure ADB and MTP file copy throughput separately using the [transfer benchmar
 ## 🚀 How to Use
 
 ### 1. Download
-**[Download the latest SocketSweep release](https://github.com/VishnuSrivatsava/SocketSweep/releases/latest)**
+**[Download the latest SocketSweep release](https://github.com/VishnuSrivatsava/SocketSweep/releases/latest)** · Your phone needs **Android 12 or newer**.
 
 | Platform | Download |
 |----------|----------|
@@ -74,7 +74,7 @@ Measure ADB and MTP file copy throughput separately using the [transfer benchmar
 | 🍎 **macOS 13.3 or later** (Apple Silicon & Intel) | [Disk Image (.dmg)](https://github.com/VishnuSrivatsava/SocketSweep/releases/latest) |
 | 🐧 **Linux** | [AppImage](https://github.com/VishnuSrivatsava/SocketSweep/releases/latest) · [.deb](https://github.com/VishnuSrivatsava/SocketSweep/releases/latest) |
 
-> **AppImage updates:** Starting with v1.2.0, AppImages include update information and a matching `.zsync` release asset for delta updates with [AppImageUpdate](https://github.com/AppImageCommunity/AppImageUpdate). Updates follow the latest published stable release. Existing v1.1.1 downloads need one manual upgrade to an AppImage with this metadata.
+> **AppImage updates:** AppImages include update information and a matching `.zsync` release asset for delta updates with [AppImageUpdate](https://github.com/AppImageCommunity/AppImageUpdate). Updates follow the latest published stable release. An AppImage from v1.1.1 or earlier needs one manual download of the current release first.
 
 > **Arch Linux (x86_64):** Use the **Linux AppImage** linked above. Make the downloaded AppImage executable, then open it ([AppImage instructions](https://docs.appimage.org/introduction/quickstart.html)). The `.deb` download is for Debian/Ubuntu; `pacman` requires an Arch package.
 
@@ -137,8 +137,6 @@ that fails or is disconnected closes only its own tab.
 
 ### Optional: scan with root access
 
-This option is available starting with v1.2.0; v1.1.1 does not expose it.
-
 On an already-rooted device, enable **Scan with root access (read-only)** before
 connecting. Choose **App and user data (`/data`)** to include private app files,
 **Internal data and system (`/`)** for a broader internal scan, or **Shared storage
@@ -169,7 +167,7 @@ storage screen exactly. Access errors and excluded entries are shown in results.
 
 Instead of going through MTP, SocketSweep does something completely different:
 
-1. **Pushes a tiny C++ program** (~1MB) to your phone via ADB
+1. **Pushes a tiny C++ program** (under 1 MB) to your phone via ADB
 2. **That program scans the filesystem directly** on the phone using native POSIX calls — this is why it's so fast (no MTP bottleneck)
 3. **Streams the results back** to your PC over a TCP socket through the USB cable
 4. **Renders an interactive treemap** in a React frontend so you can visually see what's taking space
@@ -309,7 +307,7 @@ frames arrive during traversal, with partial counts/recent entries and a cancel
 button. Successful results require verified totals, a terminal completion frame
 and EOF. Rebuild the daemon before running this version locally; older
 binaries without the streaming capability are refused. See
-[the stream contract](docs/scan-stream-v1.md) for bounds, completion rules,
+[the stream contract](docs/scan-stream.md) for bounds, completion rules,
 cancellation and timing semantics. Results use the
 [host-owned scan store](docs/scan-store.md) with bounded queries for the frontend.
 
