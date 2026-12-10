@@ -295,7 +295,12 @@ fn read_daemon_file(
     stream
         .write_all(payload.as_bytes())
         .map_err(|_| "Device connection lost. Reconnect and retry.".to_string())?;
-    let header = read_header(&mut stream, idle)?;
+    // Cancel shuts the socket down. Depending on the platform the blocked read
+    // then sees end-of-stream or an error (Windows); either way it is a cancel.
+    let unless_cancelled = |error: String| {
+        if cancelled.load(Ordering::SeqCst) { "Export cancelled".to_string() } else { error }
+    };
+    let header = read_header(&mut stream, idle).map_err(unless_cancelled)?;
     if header.status != "ok" {
         return Err(map_read_error(&header));
     }
@@ -321,17 +326,10 @@ fn read_daemon_file(
             .unwrap_or(EXPORT_CHUNK_BYTES)
             .min(EXPORT_CHUNK_BYTES);
         let read = match stream.read(&mut buffer[..want]) {
-            Ok(0) if cancelled.load(Ordering::SeqCst) => return Err("Export cancelled".into()),
-            Ok(0) => return Err("Device connection lost during transfer. Reconnect and retry.".into()),
+            Ok(0) => return Err(unless_cancelled("Device connection lost during transfer. Reconnect and retry.".into())),
             Ok(read) => read,
-            Err(e)
-                if e.kind() == std::io::ErrorKind::WouldBlock
-                    || e.kind() == std::io::ErrorKind::TimedOut =>
-            {
-                return Err("Device connection lost. Reconnect and retry.".into())
-            }
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) => return Err("Device connection lost. Reconnect and retry.".into()),
+            Err(_) => return Err(unless_cancelled("Device connection lost. Reconnect and retry.".into())),
         };
         output
             .write_all(&buffer[..read])
