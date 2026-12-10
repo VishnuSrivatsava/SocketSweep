@@ -3099,6 +3099,8 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
+ "webkit2gtk",
+ "webview2-com",
  "windows-sys 0.59.0",
 ]
 

@@ -22,6 +22,7 @@ use tauri::ipc::Channel;
 #[cfg(test)]
 mod scan_benchmark;
 mod archive;
+mod page_crash;
 mod duplicates;
 mod export;
 mod scan_stream;
@@ -1431,6 +1432,10 @@ pub fn run() {
         .setup(|app| {
             if let Ok(adb) = get_bundled_binary(app.handle(), "adb") {
                 devices::start_server(adb);
+            }
+            #[cfg(any(windows, target_os = "linux"))]
+            for window in app.webview_windows().values() {
+                page_crash::reload_on_crash(window);
             }
             Ok(())
         });
