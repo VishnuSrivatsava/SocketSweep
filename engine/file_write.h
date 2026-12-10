@@ -2,7 +2,9 @@
 
 // Authenticated single-file upload (protocol v6 and later).
 //
-// PUT <size> <absolute-path-under-scan-root>
+// PUT <size> <mtime> <absolute-path-under-scan-root>
+//   <mtime> is the computer file's modification time in seconds since the
+//   epoch, kept on the phone copy, or "-" to leave the phone's own time.
 //   → {"status":"ready"}\n            the name is free and space is reserved
 //   ← exactly <size> payload bytes
 //   → {"status":"ok","size":N}\n      published under the requested name
@@ -172,16 +174,21 @@ inline bool write_all(int fd, const char* p, size_t left) {
 inline void handle(int fd, const std::string& args) {
     using file_read::send_error;
     const size_t space = args.find(' ');
+    const size_t second = space == std::string::npos ? space : args.find(' ', space + 1);
     std::uint64_t size = 0;
-    if (space == std::string::npos || !parse_size(args.substr(0, space), size)) {
-        send_error(fd, "invalid_request", "Upload needs a size and a target path");
+    std::uint64_t mtime = 0;
+    const std::string mtime_text = second == std::string::npos ? "" : args.substr(space + 1, second - space - 1);
+    const bool keep_time = mtime_text != "-";
+    if (second == std::string::npos || !parse_size(args.substr(0, space), size) ||
+        (keep_time && (!parse_size(mtime_text, mtime) || mtime > INT64_MAX))) {
+        send_error(fd, "invalid_request", "Upload needs a size, a time and a target path");
         return;
     }
     if (size > MAX_UPLOAD_BYTES) {
         send_error(fd, "too_large", "The file is larger than one upload allows");
         return;
     }
-    const std::string target = args.substr(space + 1);
+    const std::string target = args.substr(second + 1);
     if (g_scan_root.fd.get() < 0) {
         send_error(fd, "no_scan_root", "No completed scan to upload into");
         return;
@@ -254,6 +261,12 @@ inline void handle(int fd, const std::string& args) {
             return;
         }
         remaining -= static_cast<std::uint64_t>(n);
+    }
+    if (keep_time) {
+        // The phone copy keeps the computer file's date, so galleries sort it
+        // where it belongs. A filesystem that refuses still gets the file.
+        const struct timespec times[2] = {{0, UTIME_OMIT}, {static_cast<time_t>(mtime), 0}};
+        ::futimens(staging.fd(), times);
     }
     struct stat written{};
     if (::fsync(staging.fd()) != 0 || ::fstat(staging.fd(), &written) != 0 ||

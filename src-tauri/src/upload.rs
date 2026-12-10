@@ -144,16 +144,20 @@ impl Transfer<'_> {
     }
 
     /// Sends `file` as `target`. `progress` gets the bytes sent so far.
+    #[allow(clippy::too_many_arguments)]
     fn put(
         &self,
         file: &mut std::fs::File,
         size: u64,
+        mtime: Option<u64>,
         target: &str,
         name: &str,
         progress: &dyn Fn(&'static str, u64) -> Result<(), String>,
     ) -> Result<Attempt, String> {
         let mut stream = self.connect()?;
-        let payload = crate::command_payload(&format!("PUT {size} {target}"), &self.binding.token)?;
+        // The phone copy keeps the file's date; "-" leaves the phone's own.
+        let mtime = mtime.map_or_else(|| "-".to_string(), |seconds| seconds.to_string());
+        let payload = crate::command_payload(&format!("PUT {size} {mtime} {target}"), &self.binding.token)?;
         stream.write_all(payload.as_bytes()).map_err(|_| self.lost())?;
         let mut reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
         let reply = read_reply(&mut reader).map_err(|error| if self.cancelled.load(Ordering::SeqCst) { CANCELLED.into() } else { error })?;
@@ -204,6 +208,8 @@ struct Source {
     file: std::fs::File,
     name: String,
     size: u64,
+    /// Modification time in seconds since the epoch, when the computer has one.
+    mtime: Option<u64>,
 }
 
 fn open_source(path: &Path) -> Result<Source, String> {
@@ -216,7 +222,13 @@ fn open_source(path: &Path) -> Result<Source, String> {
     if metadata.len() > MAX_UPLOAD_BYTES {
         return Err(format!("{name} is larger than one upload allows (64 GB)."));
     }
-    Ok(Source { file, name, size: metadata.len() })
+    let mtime = metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|age| age.as_secs())
+        .filter(|&seconds| seconds <= i64::MAX as u64);
+    Ok(Source { file, name, size: metadata.len(), mtime })
 }
 
 /// Uploads `files` into the phone folder `plan.folder`, in order. The first
@@ -262,7 +274,7 @@ pub(crate) fn run_upload(
                 }
                 let target = format!("{folder}/{name}");
                 let progress = |stage, sent: u64| transfer.progress(stage, offset.saturating_add(sent), total, item, count);
-                match transfer.put(&mut source.file, source.size, &target, &source.name, &progress)? {
+                match transfer.put(&mut source.file, source.size, source.mtime, &target, &source.name, &progress)? {
                     Attempt::Uploaded => return Ok((name, target)),
                     Attempt::NameTaken => {
                         // The daemon refused before reading any bytes, or
@@ -333,7 +345,9 @@ mod tests {
                     reader.read_line(&mut auth).unwrap();
                     reader.read_line(&mut command).unwrap();
                     let rest = command.trim_end().strip_prefix("PUT ").unwrap();
-                    let (size, target) = rest.split_once(' ').unwrap();
+                    let (size, rest) = rest.split_once(' ').unwrap();
+                    let (mtime, target) = rest.split_once(' ').unwrap();
+                    assert!(mtime.parse::<u64>().is_ok(), "the file's date is sent");
                     let size: usize = size.parse().unwrap();
                     if let Some(code) = refuse {
                         writeln!(stream, "{{\"status\":\"error\",\"code\":\"{code}\",\"message\":\"refused\"}}").unwrap();

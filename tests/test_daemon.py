@@ -146,13 +146,13 @@ class DaemonHarness(unittest.TestCase):
                 data += chunk
         return [json.loads(line) for line in data.splitlines()]
 
-    def put_request(self, target, data, size=None, send=None):
+    def put_request(self, target, data, size=None, send=None, mtime="-"):
         """PUT exchange. Sends `send` bytes (default all of `data`) after the
         ready line; returns (first reply, final reply or None)."""
         size = len(data) if size is None else size
         body = data if send is None else data[:send]
         with socket.create_connection(("127.0.0.1", self.port), timeout=5) as client:
-            client.sendall(f"AUTH {self.token}\nPUT {size} {target}\n".encode())
+            client.sendall(f"AUTH {self.token}\nPUT {size} {mtime} {target}\n".encode())
             reader = client.makefile("rb")
             first = json.loads(reader.readline())
             if first.get("status") != "ready":
@@ -233,6 +233,10 @@ class DaemonTests(DaemonHarness):
         self.assertEqual(final, {"status": "ok", "size": len(content)})
         self.assertEqual(target.read_bytes(), content)
         self.assertEqual(self.staged(folder), [])
+        # The computer file's date is kept.
+        first, final = self.put_request(folder / "dated.jpg", b"old photo", mtime=1500000000)
+        self.assertEqual(final["status"], "ok")
+        self.assertEqual(int((folder / "dated.jpg").stat().st_mtime), 1500000000)
         # An empty file is still a file.
         first, final = self.put_request(self.root / "empty.txt", b"")
         self.assertEqual(final["status"], "ok")
@@ -280,9 +284,12 @@ class DaemonTests(DaemonHarness):
         first, _ = self.put_request(self.root / "x.txt", b"x")
         self.assertEqual(first["code"], "no_scan_root")
         self.scan()
-        for size in ["", "-1", "1x", "99999999999999999999999"]:
-            reply = self.request(f"PUT {size} {self.root / 'x.txt'}")
-            self.assertEqual(reply["code"], "invalid_request", size)
+        for size, mtime in [("", "-"), ("-1", "-"), ("1x", "-"), ("99999999999999999999999", "-"),
+                            ("1", "x"), ("1", "-5"), ("1", "")]:
+            reply = self.request(f"PUT {size} {mtime} {self.root / 'x.txt'}")
+            self.assertEqual(reply["code"], "invalid_request", (size, mtime))
+        reply = self.request(f"PUT 1 {self.root / 'x.txt'}")
+        self.assertEqual(reply["code"], "invalid_request")
         first, _ = self.put_request(self.root / "x.txt", b"", size=(64 << 30) + 1)
         self.assertEqual(first["code"], "too_large")
         self.assertFalse((self.root / "x.txt").exists())

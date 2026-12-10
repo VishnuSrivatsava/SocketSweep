@@ -488,8 +488,8 @@ impl Catalog {
         if relative.first().is_some_and(|first| first.eq_ignore_ascii_case("Android")) {
             return Err("The Android folder holds app data; upload somewhere else.".into());
         }
-        // Room for "PUT <size> " and the longest file name.
-        if path.len() + "PUT 18446744073709551615 /".len() + crate::upload::MAX_NAME_BYTES > crate::MAX_COMMAND_BYTES
+        // Room for "PUT <size> <mtime> " and the longest file name.
+        if path.len() + "PUT 18446744073709551615 9223372036854775807 /".len() + crate::upload::MAX_NAME_BYTES > crate::MAX_COMMAND_BYTES
             || path.contains(['\r', '\n', '\0'])
         {
             return Err("This folder's path is too long to upload into.".into());

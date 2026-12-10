@@ -4,7 +4,9 @@ Tracked in [#204](https://github.com/VishnuSrivatsava/SocketSweep/issues/204).
 
 **Upload** on a folder row in the file tree copies files from the computer
 into that folder on the phone. Pick one or more files (up to 1,000) in the
-computer's file picker. The new files show up in the app after a rescan.
+computer's file picker. Each phone copy keeps the computer file's
+modification date, so galleries sort photos where they belong. The new files
+show up in the app after a rescan.
 
 ## Where files may land
 
@@ -69,21 +71,40 @@ by `photo.jpg`. Two picked files with the same name are numbered the same way.
 Protocol version 6 adds one command:
 
 ```text
-PUT <size> <absolute-path-under-scan-root>
+PUT <size> <mtime> <absolute-path-under-scan-root>
 → {"status":"ready"}            the name is free and there is space
 ← exactly <size> bytes
 → {"status":"ok","size":N}      published under the requested name
 ```
+
+`<mtime>` is the file's modification time in seconds since the epoch, set on
+the staging file before it is synced and published, or `-` to keep the phone's
+own time. A filesystem that refuses the date still gets the file.
 
 Any refusal is `{"status":"error","code":…,"message":…}` instead, with these
 codes: `exists`, `no_space`, `too_large`, `invalid_name`, `invalid_path`,
 `folder_unavailable`, `no_scan_root`, `scan_root_changed`, `write_failed`,
 `unsupported`, `upload_disabled` and `invalid_request`.
 
+## Compared with the forks
+
+Two forks added upload before this, and #204 lists them. Both were read
+before this design was kept:
+
+| | matu6968/SocketSweep | ApolloorZ/SocketSweepAtlas | SocketSweep |
+| --- | --- | --- | --- |
+| Transport | Daemon `PUT` | `adb push` | Authenticated daemon `PUT` |
+| Existing file | Overwritten (`ofstream` with `trunc`) | `test -e` in a shell, then push: a name that appears in between is overwritten, and a failed check counts as free | Refused by a no-replace rename |
+| Folder check | Text prefix `/sdcard`, so `/sdcard/../…` passes and links are followed | Text prefix `/sdcard`, the same | Folders opened one by one from the scan root, links never followed |
+| Partial file | Under the real name, removed on error | Under the real name, `rm -f` on error | Hidden staging file, named only when complete |
+
+Taken from them: keeping the file's date (matu6968). Not yet taken: uploading
+whole folders (matu6968) and dragging files onto the window (Atlas).
+
 ## Tests
 
 - `tests/test_daemon.py` runs the real daemon on disposable files: exact bytes,
-  no replacing a file, link or folder, refusing paths outside the scan and
+  the kept date, no replacing a file, link or folder, refusing paths outside the scan and
   swapped folders, bad sizes, read-only sessions, and a connection closed
   mid-upload leaving nothing.
 - `src-tauri/src/upload.rs` tests numbering of taken names, the phone's
@@ -94,4 +115,5 @@ codes: `exists`, `no_space`, `too_large`, `invalid_name`, `invalid_path`,
   `Pictures` and the top level, and that `RENAME_NOREPLACE` publishes a fresh
   name and refuses an existing one. Through the app, a 3 MB file arrived with a
   matching SHA-256, uploading it again saved `name (2).jpg` and left the first
-  untouched, and cancelling a 1.5 GB upload at 293 MB left no file behind.
+  untouched, cancelling a 1.5 GB upload at 293 MB left no file behind, and a
+file dated 14 July 2017 kept that date on the phone.
