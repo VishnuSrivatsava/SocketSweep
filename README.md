@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="assets/socket_sweep_logo.png" alt="SocketSweep logo" width="120" />
+  <img src="assets/socket_sweep_mark.png" alt="" width="120" />
   <h1>SocketSweep</h1>
   <p>See what is using your Android phone's storage, from your computer, in seconds.</p>
   <p>

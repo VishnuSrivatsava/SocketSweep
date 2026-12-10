@@ -3,6 +3,7 @@ import type { useDevices } from "./useDevices";
 import type { LastFailure } from "./useScanSession";
 import { deviceSelectionHint, deviceStateLabel } from "./devices";
 import { Spinner } from "./Icons";
+import mark from "./assets/mark.png";
 
 // ── Icons (inline SVG) ──────────────────────────────────────────────────────
 
@@ -49,15 +50,10 @@ export function SetupScreen({ onConnect, loading, rootMode, onRootModeChange, ro
       <div className="min-h-full flex flex-col items-center justify-center gap-8 animate-fade-in-up">
         {/* Hero */}
         <div className="flex flex-col items-center gap-6">
-          <div className={`
-            w-24 h-24 rounded-2xl bg-gradient-to-br from-accent-500/20 to-accent-700/10
-            border border-accent-500/20 flex items-center justify-center
-            ${loading ? "animate-pulse-glow" : ""}
-          `}>
-            <span className="text-accent-400">
-              <IconUsb />
-            </span>
-          </div>
+          {/* The SocketSweep mark: the logo artwork without its lettering,
+              since the heading below already names the app. */}
+          <img src={mark} alt="" width={96} height={96} draggable={false}
+            className={`w-24 h-24 rounded-2xl select-none ${loading ? "animate-pulse-glow" : ""}`} />
 
           <div className="text-center">
             <h1 className="text-3xl font-bold tracking-tight bg-gradient-to-r from-zinc-100 to-zinc-400 bg-clip-text text-transparent">
