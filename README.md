@@ -16,7 +16,7 @@
 
 <div align="center">
   <a href="https://youtu.be/ttsc6Xf6Xb4">
-    <img src="https://img.youtube.com/vi/ttsc6Xf6Xb4/maxresdefault.jpg" alt="SocketSweep Demo Video" width="70%" />
+    <img src="assets/tree.png" alt="SocketSweep storage map of a Galaxy S24 Ultra; opens the demo video" width="70%" />
   </a>
   <br />
   <a href="https://youtu.be/ttsc6Xf6Xb4"><img src="https://img.shields.io/badge/Watch_the_demo_%26_architecture_breakdown-FF0000?style=for-the-badge&logo=youtube&logoColor=white" alt="Watch the demo and architecture breakdown on YouTube" /></a>
@@ -55,10 +55,10 @@ Measure ADB and MTP file copy throughput separately using the [transfer benchmar
 ## 📸 What It Looks Like
 
 <div align="center">
-  <img src="assets/ui.png" alt="SocketSweep device setup" width="45%" />
-  <img src="assets/tree.png" alt="SocketSweep storage analysis" width="45%" />
+  <img src="assets/ui.png" alt="SocketSweep setup with a Galaxy S24 Ultra ready to connect" width="45%" />
+  <img src="assets/clear.png" alt="Safe to clear listing app caches and old files on a Galaxy S24 Ultra" width="45%" />
   <br />
-  <p><em>Left: Device setup | Right: Interactive Treemap — click any block to drill down</em></p>
+  <p><em>Left: choosing the phone | Right: Safe to clear. The storage map is at the top of this page.</em></p>
 </div>
 
 ---
@@ -101,75 +101,19 @@ In **Settings → About phone**, tap **Build number** seven times to unlock Deve
 
 That's it. No apps to install on your phone, no Wi-Fi setup, no root required.
 
-**File types** shows file counts and bytes by category from the completed scan.
-See [classification rules and coverage](docs/file-types.md).
+### Features
 
-**Search** finds entry names across the completed scan
-with bounded, fully paginated results. See [matching rules and bounds](docs/search.md).
-
-**Duplicates** finds files with identical contents. The phone compares them in
-place, so nothing is copied to the computer; you pick the copy to keep and
-review the rest before deleting. See [how files are compared](docs/duplicates.md).
-
-**Archive selected** in Search copies files to a folder on the computer and
-deletes each from the phone only after its copy is checked against the phone.
-See [what is checked and what stays](docs/archive.md).
-
-**Upload** on a folder in the file tree copies files from the computer into
-that folder on the phone. A file on the phone is never replaced: a clashing
-name gets a number, and Cancel leaves nothing behind. See
-[where files may land and the limits](docs/upload.md).
-
-**Safe to clear** lists WhatsApp sent media, Telegram downloads, gallery
-thumbnails, Android trash and old installers in Download, each with its size
-and why it is usually safe to remove. Anything you pick goes through the same
-reviewed delete. See [the exact rules](docs/cleanup.md).
-
-The Package folders view groups scanned app-related folders by package ID.
-See [coverage and recognized paths](docs/package-folders.md) for its limits.
-
-Verified scans without access errors are recorded locally when history storage
-is available. The results header compares compatible scans of the same device,
-folder and access mode; failed or cancelled scans never become baselines. See
-[successful-scan history](docs/scan-history.md) for the storage location,
-durability and comparison rules.
-
-Choose the device in setup before connecting when multiple
-devices are ready. Refresh after plugging in or authorizing a phone. A selected
-device that disappears stays selected and blocks connection; another phone is
-never substituted automatically. See [device selection](docs/device-selection.md)
-for behavior and manual checks.
-
-To scan several phones, open the **Setup** tab after connecting one, choose the
-next phone and connect it. Each phone gets its own tab with its own results,
-and switching tabs keeps each one's view, folder and scroll position. A phone
-that fails or is disconnected closes only its own tab.
-
-### Optional: scan with root access
-
-On an already-rooted device, enable **Scan with root access (read-only)** before
-connecting. Choose **App and user data (`/data`)** to include private app files,
-**Internal data and system (`/`)** for a broader internal scan, or **Shared storage
-(`/sdcard`)**. Rescan keeps the current scan location.
-
-SocketSweep uses an already-root ADB shell when available; otherwise it requests
-access through `su`. Approve shell access in your phone's root manager when
-prompted. On supported debug builds, you can run `adb root` yourself before
-connecting. SocketSweep does not restart ADB or root your device, and refuses a
-root session unless the daemon confirms UID 0 and read-only mode.
-
-Root scans disable deletion in the UI, bridge, and daemon. A daemon running as
-root is always read-only, even if the root option was left off. Disconnect and
-use an ordinary non-root ADB shell to restore the normal shared-storage workflow.
-
-The internal `/` scan excludes `/proc`, `/sys`, `/dev`, `/mnt`, `/storage`,
-`/data_mirror`, and `/apex` to avoid virtual files and duplicate views of storage.
-It includes internal shared media through `/data/media`; removable storage is
-outside this scan's scope. Virtual filesystems are skipped elsewhere too, and
-files or directories with the same device/inode identity are counted once per
-root scan. Symlinks are not followed below the scan root. Totals use logical file
-sizes, rather than allocated blocks, so they need not match `du` or Android's
-storage screen exactly. Access errors and excluded entries are shown in results.
+- **Storage map and file list:** click a block or folder to drill in; delete, save to the computer, or upload into a folder from its row. See [upload](docs/upload.md) and [file transfer](docs/file-transfer.md).
+- **Largest files:** the biggest files in the scan. See [largest files](docs/largest-files.md).
+- **File types:** counts and bytes by category. See [classification rules](docs/file-types.md).
+- **Search:** find names across the scan. See [matching rules](docs/search.md).
+- **Package folders:** app folders grouped by package ID. See [recognized paths](docs/package-folders.md).
+- **Safe to clear:** WhatsApp sent media, Telegram downloads, thumbnails, trash and old installers, each with why it is usually safe. See [the rules](docs/cleanup.md).
+- **Duplicates:** files with identical contents, compared on the phone. See [how files are compared](docs/duplicates.md).
+- **Archive:** copy files to the computer, then delete each from the phone once its copy is checked. See [what is checked](docs/archive.md).
+- **Scan history:** compares each scan with the previous one of the same phone and folder. See [scan history](docs/scan-history.md).
+- **Several phones:** each connected phone gets its own tab; a phone is never swapped for another. See [device selection](docs/device-selection.md).
+- **Root scans (optional):** read-only scans of `/data` or `/` on a rooted phone. See [root scans](docs/root-scans.md).
 
 ---
 
@@ -184,84 +128,9 @@ Instead of going through MTP, SocketSweep does something completely different:
 
 The architecture was inspired by [scrcpy](https://github.com/Genymobile/scrcpy) — the "push a native binary via ADB, communicate over a local socket" pattern.
 
-Each connection authenticates with a fresh 256-bit session secret before the
-daemon accepts a command. The secret reaches the phone through a shell-owned
-startup file with mode `0600`; the daemon reads and removes that file before
-listening. The app and daemon must use the same protocol version.
-
----
-
-## 🏗 Architecture (For Developers)
-
-SocketSweep has three layers:
-
-```mermaid
-flowchart TB
-    subgraph Host["Host Desktop"]
-        UI["React + SVG<br>Interactive Dashboard"]
-        Bridge["Rust / Tauri Backend<br>Command Orchestrator"]
-        
-        UI <--> Bridge
-    end
-
-    subgraph Transport["ADB Protocol"]
-        Tunnel["Targeted ADB Port Forwarding<br>Allocated loopback ports"]
-    end
-
-    subgraph Device["Android Device"]
-        Daemon["C++17 Daemon<br>Headless Socket Server"]
-        Storage[("POSIX Filesystem<br>/sdcard")]
-        
-        Daemon <--> Storage
-    end
-
-    Bridge <--> Tunnel
-    Tunnel <--> Daemon
-```
-
-### Interaction Lifecycle
-
-```mermaid
-sequenceDiagram
-    participant U as React UI
-    participant R as Rust (Tauri)
-    participant A as ADB Shell
-    participant D as C++ Daemon (Android)
-    
-    %% Connect Phase
-    U->>R: invoke("list_devices")
-    R->>A: adb devices -l
-    R-->>U: Serials, models and states
-    U->>R: invoke("init_daemon", { serial, rootMode })
-    R->>D: PING this serial's existing session, if any (live: refuse; dead: release)
-    R->>A: Revalidate the chosen serial with adb devices -l
-    R->>A: -s serial: private directory, binary and startup secret
-    R->>A: -s serial: shell -T launch, allocate device port
-    R->>A: -s serial: forward --no-rebind tcp:0 tcp:device-port
-    R->>D: AUTH session secret (on every connection)
-    R->>D: PING with a bounded deadline
-    D-->>R: Protocol, UID and read-only handshake
-    R-->>U: Connected to selected serial
-    
-    %% Scan Phase
-    U->>R: invoke("run_scan", { serial, path, scanId, onProgress })
-    R->>D: TCP Send: `SCAN_STREAM /sdcard\n`
-    Note over D: Bounded POSIX Traversal
-    loop During traversal
-        D-->>R: Length-prefixed entry batches
-        R-->>U: Partial counts and recent entries
-    end
-    D-->>R: Completion totals, then EOF
-    R-->>U: Validated scan summary and bounded directory pages
-    
-    %% Delete Phase
-    U->>R: invoke("delete_item", { generation, revision, nodeId })
-    Note over R: Resolve the allowed path from the current host scan
-    R->>D: TCP Send: `DELETE /sdcard/... \n`
-    Note over D: Descriptor-relative traversal and unlinkat<br/>Child symlinks are never followed
-    D-->>R: {"status":"ok"}
-    R-->>U: Update summary/revision and refresh affected pages
-```
+Every connection is authenticated with a fresh session secret, and deletes and
+uploads stay inside the scanned folder without following links. See
+[architecture](docs/architecture.md) and [deletion safety](docs/safety.md).
 
 ---
 
@@ -283,56 +152,14 @@ Cross-compile the daemon for `aarch64-linux-android`:
 # Build the daemon
 bash engine/build.sh
 ```
-On Windows, run `python engine/build_daemon.py` from the repository root.
-The script prefers `NDK`, then `ANDROID_NDK_LATEST_HOME`, then `ANDROID_NDK_HOME`.
-If none is set, it searches configured and default Android SDK directories. An invalid
-configured path fails explicitly rather than selecting a different toolchain.
-
-*This generates the stripped `daemon` binary in the `engine/` directory and
-copies it into `src-tauri/bin/daemon`, which Tauri bundles. Rebuild after changing
-the daemon so local development uses the current protocol (v5).*
-
-The default build creates all four Android ABIs and copies them into the Tauri
-resources. Use `--abi arm64-v8a`, `--abi armeabi-v7a`, `--abi x86`, or
-`--abi x86_64` to rebuild one target. The app chooses the first supported ABI
-advertised by the selected device. All binaries target Android API 31
-(Android 12) or newer. ARMv7 support therefore covers 32-bit Android 12+
-systems; Android versions below 12 remain unsupported.
-Startup checks the selected device's API level before requesting root access
-or uploading the daemon and reports this minimum directly on older versions.
-
-Ordinary storage scans use a bounded pool of four workers. For daemon-level
-comparisons, append `--threads N` (1–8) after `PORT TOKEN_FILE`; one worker
-provides a serial reference. The pending directory queue holds at most 64 jobs
-and does not keep directory descriptors open. Root and `--read-only` scans
-remain serial, retaining their exclusions and scan-wide inode deduplication.
-The authenticated protocol and deletion checks apply to every worker setting.
-
-For a controlled phone experiment across 1, 2, 4 and 8 workers, see
-[the verified scan benchmark](docs/scan-benchmark.md). It checks matching trees
-and reports scan/stream medians without changing the app's default.
-
-The app uses scan stream v2 (advertised alongside protocol v6): bounded JSON
-frames arrive during traversal, with partial counts/recent entries and a cancel
-button. Successful results require verified totals, a terminal completion frame
-and EOF. Rebuild the daemon before running this version locally; older
-binaries without the streaming capability are refused. See
-[the stream contract](docs/scan-stream.md) for bounds, completion rules,
-cancellation and timing semantics. Results use the
-[host-owned scan store](docs/scan-store.md) with bounded queries for the frontend.
-
-Current startup also requires the rebuilt daemon for
-[owned session files, allocated ports, and lifetime cleanup](docs/daemon-sessions.md).
-
+On Windows, run `python engine/build_daemon.py`. This builds all four Android
+ABIs into `src-tauri/bin/`. See [development](docs/development.md) for NDK
+lookup and single-ABI builds.
 
 ### 2. Prepare ADB and install frontend dependencies
 
-A fresh checkout requires the host Platform-Tools files before building or
-running Tauri. On Linux and macOS, copy the executable `adb` from your installed Android SDK's
-`platform-tools` directory to `src-tauri/bin/adb`. On Windows, copy
-`adb.exe`, `AdbWinApi.dll`, and `AdbWinUsbApi.dll` from the same
-`platform-tools` installation to `src-tauri/bin/`. Tauri picks up the
-Windows resource list automatically.
+Copy `adb` (Windows: `adb.exe`, `AdbWinApi.dll`, `AdbWinUsbApi.dll`) from your
+Android SDK's `platform-tools` into `src-tauri/bin/`.
 
 From the repository root:
 
@@ -346,13 +173,7 @@ npm run tauri:dev
 ```
 *Ensure your Android device is plugged in via USB and **USB Debugging** is enabled.*
 
-This runs as "SocketSweep Dev" (`com.mathcuber.socketsweep.dev`), separate from an
-installed SocketSweep: it has its own scan history and can run alongside it.
-`npm run tauri:test-app` builds the same identity as a standalone debug `.app`.
-Any debug build keeps its scan history apart from installed releases.
-
-Tagged builds use the `vX.Y.Z` Git tag as the release version. CI applies
-that version to the frontend package and Tauri configuration before packaging.
+This runs as "SocketSweep Dev", separate from an installed SocketSweep.
 
 ### 4. Run regression tests
 
@@ -371,46 +192,7 @@ npm run build
 cargo test --locked --manifest-path src-tauri/Cargo.toml --lib
 ```
 
-Lint uses the recommended ESLint/TypeScript rules and React's hook-order and
-effect-dependency rules. Warnings fail the gate. It does not reformat files;
-keep mechanical formatting separate from behavior changes. Frontend helper
-tests and lint run on every desktop CI platform; the Linux job also checks the
-built UI with mocked IPC at normal size, 1024×768, and 2× scale.
-EditorConfig supplies UTF-8/LF files with a final newline and the existing
-two-space frontend/config and four-space Rust/C++/Python indentation defaults.
-
-For the optional, manually run ADB/MTP copy experiment, see
-[the file-transfer baseline and export plan](docs/file-transfer.md). Regression
-tests use offline fixtures and mocked ADB calls; they do not contact a phone.
-
-CI also preserves [matching daemon crash symbols](docs/daemon-symbols.md)
-separately from the stripped binary bundled with the app.
-
-The line-based protocol preserves spaces in filenames. Paths containing a
-newline, carriage return, or null byte are rejected before sending, so they
-cannot cause a different file to be deleted. Scan responses containing invalid
-UTF-8 filenames are also rejected rather than replacing filename bytes.
-
-Deletion is anchored to the directory opened for the successful scan. Child
-directories are opened one component at a time without following symlinks, and
-removal uses those handles instead of resolving the original full path again.
-Detected changes to roots or directory entries stop deletion. Parent symlinks
-and traversal into another filesystem are rejected. `/sdcard` root aliases remain supported.
-Recursive deletion has a depth limit of 64 directories.
-
-Deleting a folder uses the same worker count as scanning (four by default).
-Android's storage layer handles deletions in one folder one at a time, but
-separate folders in parallel, so workers empty different subfolders at once.
-Every entry still gets the same checks: the opened folder chain is re-verified
-before each open and each removal. A waiting subfolder is opened only when a
-worker takes it, so open descriptors stay near workers × depth. On a Galaxy S24
-Ultra, deleting 10,000 files in 20 folders took 31 s, down from 60 s serially
-(`rm -rf` on the phone took 48 s).
-
-Deletion is not transactional: concurrent filesystem changes or permission
-errors can stop it after some entries were removed. Rescan before retrying.
-An operation already in progress uses the opened directory identities; renaming
-a path cannot redirect it into a different directory through a new symlink.
+See [development](docs/development.md) for lint, CI and benchmark details.
 
 ---
 
