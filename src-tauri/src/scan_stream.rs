@@ -116,6 +116,10 @@ pub(crate) struct Node {
     pub files: u32,
     pub directories: u32,
     pub deleted: bool,
+    /// This entry's name, or a folder above it, had bytes that are not UTF-8.
+    /// Its name is shown escaped, so its path is not the one on the phone:
+    /// it is never deleted, exported or hashed.
+    pub escaped_path: bool,
     /// The entry's own modification time, or `UNKNOWN_TIME`.
     pub mtime: i64,
     /// The newest modification time of the entry and everything beneath it,
@@ -313,7 +317,7 @@ impl Read for SocketReader<'_> {
         self.socket.read(bytes)
     }
 }
-fn frame(reader: &mut impl StreamReader) -> Result<(Frame, usize), String> {
+fn frame(reader: &mut impl StreamReader) -> Result<(Frame, usize, bool), String> {
     reader.begin_frame().map_err(|e| e.to_string())?;
     let mut header = [0u8; 4];
     reader
@@ -327,9 +331,54 @@ fn frame(reader: &mut impl StreamReader) -> Result<(Frame, usize), String> {
     reader
         .read_exact(&mut bytes)
         .map_err(|e| format!("Incomplete scan frame payload: {e}"))?;
-    let value = serde_json::from_slice(&bytes)
-        .map_err(|e| format!("Invalid scan frame (filenames must be valid UTF-8): {e}"))?;
-    Ok((value, length + 4))
+    // Names are raw filesystem bytes. JSON syntax is ASCII, so bytes that are
+    // not UTF-8 can only sit inside strings: decode each as a marker character
+    // and let the caller show it escaped and refuse to act on that path.
+    let repaired = std::str::from_utf8(&bytes).is_err();
+    let value = if repaired {
+        serde_json::from_str(&mark_invalid_bytes(&bytes))
+    } else {
+        serde_json::from_slice(&bytes)
+    }
+    .map_err(|e| format!("Invalid scan frame: {e}"))?;
+    Ok((value, length + 4, repaired))
+}
+
+/// Marker characters standing for bytes that were not UTF-8: U+10FF80 to
+/// U+10FFFF, one per byte (such bytes are always 0x80 or above). They are only
+/// read as markers in a frame that needed repair, so valid names are untouched.
+const MARKER_BASE: u32 = 0x10_FF00;
+
+fn mark_invalid_bytes(bytes: &[u8]) -> String {
+    let mut text = String::with_capacity(bytes.len() + 16);
+    for chunk in bytes.utf8_chunks() {
+        text.push_str(chunk.valid());
+        for &byte in chunk.invalid() {
+            text.push(char::from_u32(MARKER_BASE + u32::from(byte)).expect("marker is a valid character"));
+        }
+    }
+    text
+}
+
+fn is_marker(character: char) -> bool {
+    (MARKER_BASE + 0x80..=MARKER_BASE + 0xFF).contains(&u32::from(character))
+}
+
+/// The name as shown, with each non-UTF-8 byte written as `\xHH`, and the
+/// number of bytes the name has on the phone.
+fn escape_marked(name: &str) -> (String, usize) {
+    let mut shown = String::with_capacity(name.len() + 8);
+    let mut raw_bytes = 0;
+    for character in name.chars() {
+        if is_marker(character) {
+            shown.push_str(&format!("\\x{:02X}", u32::from(character) - MARKER_BASE));
+            raw_bytes += 1;
+        } else {
+            shown.push(character);
+            raw_bytes += character.len_utf8();
+        }
+    }
+    (shown, raw_bytes)
 }
 fn safe_add(a: u64, b: u64) -> Result<u64, String> {
     a.checked_add(b)
@@ -358,9 +407,11 @@ fn read_with_tree_budget(
     max_tree_bytes: usize,
     mut progress: impl FnMut(&Progress) -> Result<(), String>,
 ) -> Result<Response, String> {
-    let (first, mut bytes_received) = frame(reader)?;
+    let (first, mut bytes_received, repaired) = frame(reader)?;
     let root = match first {
+        Frame::Error { message } if repaired => return Err(escape_marked(&message).0),
         Frame::Error { message } => return Err(message),
+        _ if repaired => return Err("Invalid scan root".into()),
         Frame::Started {
             stream_version: 2,
             root,
@@ -391,15 +442,25 @@ fn read_with_tree_budget(
     let mut first_results_sent = false;
     progress(&observed)?;
     loop {
-        let (item, byte_count) = frame(reader)?;
+        let (item, byte_count, repaired) = frame(reader)?;
         match item {
+            Frame::Error { message } if repaired => return Err(escape_marked(&message).0),
             Frame::Error { message } => return Err(message),
+            Frame::Done { .. } if repaired => return Err("Invalid scan completion".into()),
             Frame::Started { .. } => return Err("Duplicate scan start".into()),
             Frame::Entries { entries } => {
                 if entries.is_empty() || entries.len() > MAX_BATCH_ENTRIES {
                     return Err("Invalid scan batch size".into());
                 }
-                for entry in entries {
+                for mut entry in entries {
+                    // Only names in a repaired frame can hold byte markers.
+                    let (own_escaped, raw_len) = if repaired && entry.name.chars().any(is_marker) {
+                        let (shown, raw_len) = escape_marked(&entry.name);
+                        entry.name = shown;
+                        (true, raw_len)
+                    } else {
+                        (false, entry.name.len())
+                    };
                     if nodes.len() >= MAX_NODES {
                         return Err(limit_reached(&observed));
                     }
@@ -411,6 +472,8 @@ fn read_with_tree_budget(
                     {
                         return Err("Invalid scan entry".into());
                     }
+                    let escaped_path = own_escaped
+                        || entry.parent.is_some_and(|parent| nodes.get(parent).is_some_and(|node| node.escaped_path));
                     let (path_bytes, depth, next_sibling) = if let Some(parent_id) = entry.parent {
                         let parent = nodes
                             .get(parent_id)
@@ -421,7 +484,7 @@ fn read_with_tree_budget(
                             || entry.name == "."
                             || entry.name == ".."
                             || entry.name.contains(['/', '\0'])
-                            || entry.name.len() > 255
+                            || raw_len > 255
                         {
                             return Err("Invalid scan parent or filename".into());
                         }
@@ -429,12 +492,13 @@ fn read_with_tree_budget(
                         (
                             (parent_limits >> 8) as usize
                                 + usize::from(!(parent_id == 0 && root == "/"))
-                                + entry.name.len(),
+                                + raw_len,
                             (parent_limits & 0xff) as usize + 1,
                             parent.first_child,
                         )
                     } else {
                         if !nodes.is_empty()
+                            || own_escaped
                             || entry.kind != Kind::Directory
                             || !entry.counted
                             || entry.name != root_name
@@ -476,6 +540,7 @@ fn read_with_tree_budget(
                         files: u32::from(entry.counted && entry.kind == Kind::File),
                         directories: u32::from(entry.counted && entry.kind == Kind::Directory),
                         deleted: false,
+                        escaped_path,
                         mtime: known_time(entry.mtime),
                         newest: known_time(entry.mtime),
                     });
@@ -660,6 +725,76 @@ mod tests {
     }
     fn parse(bytes: Vec<u8>) -> Result<Response, String> {
         read(&mut Cursor::new(bytes), false, |_| Ok(()))
+    }
+    /// A frame from JSON text in which each `@` stands for `raw` bytes.
+    fn raw_frame(text: &str, raw: &[u8]) -> Vec<u8> {
+        let mut payload: Vec<u8> = Vec::new();
+        for (index, part) in text.split('@').enumerate() {
+            if index > 0 {
+                payload.extend(raw);
+            }
+            payload.extend(part.as_bytes());
+        }
+        let mut bytes = (payload.len() as u32).to_be_bytes().to_vec();
+        bytes.extend(payload);
+        bytes
+    }
+    /// A /sdcard scan whose folder `bad@dir` holds a 5-byte file, next to a
+    /// valid 2-byte file in the same frame.
+    fn non_utf8_stream(raw: &[u8]) -> Vec<u8> {
+        let mut bytes = encode(&json!({"type":"started","stream_version":2,"root":"/sdcard","read_only":false}));
+        bytes.extend(raw_frame(concat!(
+            r#"{"type":"entries","data":{"entries":["#,
+            r#"{"id":0,"parent":null,"name":"sdcard","kind":"directory","size":0,"mtime":1,"counted":true},"#,
+            r#"{"id":1,"parent":0,"name":"bad@dir","kind":"directory","size":0,"mtime":1,"counted":true},"#,
+            r#"{"id":2,"parent":1,"name":"inside","kind":"file","size":5,"mtime":1,"counted":true},"#,
+            r#"{"id":3,"parent":0,"name":"café é","kind":"file","size":5,"mtime":1,"counted":true}]}}"#,
+        ), raw));
+        bytes.extend(encode(&json!({"type":"done","total_files":2,"total_dirs":2,"total_size":10,
+            "errors":0,"skipped":0,"scan_time_ms":1,"scan_threads":4,"serialize_ms":0,"send_ms":0,"bytes_sent":bytes.len()})));
+        bytes
+    }
+    #[test]
+    fn names_that_are_not_utf8_are_escaped_counted_and_never_acted_on() {
+        let result = parse(non_utf8_stream(&[0xFF, 0xC3])).unwrap();
+        assert_eq!(result.total_size, 10);
+        let names: Vec<_> = result.nodes.iter().map(|node| node.name.as_ref()).collect();
+        assert_eq!(names, ["sdcard", r"bad\xFF\xC3dir", "inside", "café é"]);
+        let escaped: Vec<_> = result.nodes.iter().map(|node| node.escaped_path).collect();
+        assert_eq!(escaped, [false, true, true, false], "the flag covers everything below the name");
+
+        let catalog = crate::scan_store::Catalog::new(result, "generation-a".into());
+        assert!(catalog.prepare_delete("generation-a", 0, 1).is_err());
+        assert!(catalog.prepare_delete("generation-a", 0, 2).is_err());
+        assert!(catalog.check_delete_many("generation-a", 0, &[2]).is_err());
+        assert!(catalog.prepare_export("generation-a", 0, 2).err().unwrap().contains("not valid text"));
+        assert!(catalog.prepare_delete("generation-a", 0, 3).is_ok());
+        assert!(catalog.prepare_export("generation-a", 0, 3).is_ok());
+        let candidates = catalog.duplicate_candidates("generation-a", 0).unwrap();
+        assert!(candidates.iter().flatten().all(|candidate| candidate.id == 3), "escaped files are never hashed");
+        let detail: Value = serde_json::from_str(&catalog.detail_json("generation-a", 0, 2).unwrap()).unwrap();
+        assert_eq!(detail["path"], r"/sdcard/bad\xFF\xC3dir/inside");
+        assert_eq!((&detail["node"]["can_delete"], &detail["node"]["escaped_path"]), (&json!(false), &json!(true)));
+        let detail: Value = serde_json::from_str(&catalog.detail_json("generation-a", 0, 3).unwrap()).unwrap();
+        assert!(detail["node"].get("escaped_path").is_none());
+    }
+    #[test]
+    fn non_utf8_name_limits_use_the_phone_byte_length() {
+        // `bad` + 249 bytes + `dir` is 255 bytes on the phone, though longer when escaped.
+        assert!(parse(non_utf8_stream(&[0xFF; 249])).is_ok());
+        assert!(parse(non_utf8_stream(&[0xFF; 250])).is_err());
+        // A root or completion frame that is not UTF-8 is still refused.
+        let bad_root = raw_frame(r#"{"type":"started","data":{"stream_version":2,"root":"/sd@","read_only":false}}"#, &[0xFF]);
+        assert!(parse(bad_root).is_err());
+        let mut bytes = non_utf8_stream(&[0xFF]);
+        let error = raw_frame(r#"{"type":"error","data":{"message":"cannot open bad@name"}}"#, &[0xFE]);
+        let start_length = encode(&json!({"type":"started","stream_version":2,"root":"/sdcard","read_only":false})).len();
+        bytes.truncate(start_length);
+        bytes.extend(error);
+        assert_eq!(parse(bytes).err().unwrap(), r"cannot open bad\xFEname");
+        // A marker character in a frame that needed no repair is an ordinary name.
+        let plain = non_utf8_stream("\u{10FFFF}".as_bytes());
+        assert_eq!(parse(plain).unwrap().nodes[1].name.as_ref(), "bad\u{10FFFF}dir");
     }
     #[test]
     #[cfg(target_pointer_width = "64")]

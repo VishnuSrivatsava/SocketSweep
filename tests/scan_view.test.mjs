@@ -107,6 +107,20 @@ test("node detail accepts files, directories, exact labels and uncounted special
   assert.deepEqual(parseDetail(root, { ...detailScope, root_path: "/" }, 0), root);
 });
 
+test("escaped names are shown, but only as entries that cannot be deleted", () => {
+  const escaped = detail();
+  const name = "bad\\xFF" + "\\xFE".repeat(250);
+  Object.assign(escaped.node, { name, can_delete: false, escaped_path: true });
+  escaped.path = `/sdcard/${name}`;
+  assert.deepEqual(parseDetail(escaped), escaped);
+  assert.throws(() => parseDetail({ ...escaped, node: { ...escaped.node, can_delete: true } }));
+  assert.throws(() => parseDetail({ ...escaped, node: { ...escaped.node, escaped_path: false } }));
+  const tooLong = detail();
+  tooLong.node.name = "x".repeat(4 * 255 + 1);
+  tooLong.path = `/sdcard/${tooLong.node.name}`;
+  assert.throws(() => parseDetail(tooLong));
+});
+
 test("node detail rejects stale scopes and a different requested ID", () => {
   assert.throws(() => parseDetail({ ...detail(), generation: "scan-b" }));
   assert.throws(() => parseDetail({ ...detail(), revision: 1 }));

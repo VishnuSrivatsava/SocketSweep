@@ -251,6 +251,10 @@ struct NodeSummary<'a> {
     counted: bool,
     child_count: usize,
     can_delete: bool,
+    /// Set when this name or a folder above it had bytes that are not UTF-8:
+    /// the name is shown escaped and the entry cannot be saved or deleted.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    escaped_path: bool,
     /// Seconds since the epoch: a file's modification time, or the newest
     /// time inside a folder. Null when the phone reported none.
     modified: Option<i64>,
@@ -446,6 +450,7 @@ impl Catalog {
         let path = self.path(id);
         id != 0
             && !self.response.read_only
+            && !self.response.nodes[id as usize].escaped_path
             && path.len() + "DELETE ".len() <= crate::MAX_COMMAND_BYTES
             && !path.contains(['\r', '\n', '\0'])
     }
@@ -464,6 +469,7 @@ impl Catalog {
             counted: node.counted,
             child_count: self.children.get(id).len(),
             can_delete: self.can_delete(id),
+            escaped_path: node.escaped_path,
             modified: (node.newest != UNKNOWN_TIME).then_some(node.newest),
         }
     }
@@ -969,7 +975,8 @@ impl Catalog {
         let mut by_size: HashMap<u64, Vec<DuplicateCandidate>> = HashMap::new();
         for (index, node) in nodes.iter().enumerate() {
             alive[index] = !node.deleted && (node.parent == NONE || alive[node.parent as usize]);
-            if alive[index] && node.kind == Kind::File && node.counted && node.size > 0 && node.mtime != UNKNOWN_TIME {
+            if alive[index] && node.kind == Kind::File && node.counted && node.size > 0 && node.mtime != UNKNOWN_TIME
+                && !node.escaped_path {
                 by_size.entry(node.size).or_default().push(DuplicateCandidate {
                     id: index as u32,
                     size: node.size,
@@ -1183,6 +1190,9 @@ impl Catalog {
         }
         if !shared_storage_root(self.response.root()) {
             return Err("Only files scanned from shared storage can be exported.".into());
+        }
+        if node.escaped_path {
+            return Err("This file's name is not valid text, so it cannot be saved from the app.".into());
         }
         let path = self.path(id);
         if path.len() + "READ ".len() > crate::MAX_COMMAND_BYTES {
