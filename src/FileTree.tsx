@@ -156,7 +156,7 @@ function FileRow({ row, open, busy, active, onNuke, onExport, onZoom, toggle }: 
       title={isDir ? "Newest change inside this folder" : "Last modified"}>{formatModified(node.modified)}</span>
     <SizeBar ratio={parentSize > 0 ? node.size / parentSize : 0} />
     <span className="w-20 text-right text-xs font-mono text-zinc-500 flex-shrink-0">{formatBytes(node.size)}</span>
-    {!isDir && depth > 0 && <button disabled={busy} tabIndex={active ? 0 : -1} onClick={() => onExport(node.id, node.name, node.size)}
+    {!isDir && depth > 0 && !node.escaped_path && <button disabled={busy} tabIndex={active ? 0 : -1} onClick={() => onExport(node.id, node.name, node.size)}
       title={`Save ${node.name}`} aria-label={`Save ${node.name}`}
       className="opacity-0 group-hover:opacity-100 focus:opacity-100 ml-1 px-2 py-1 rounded-md bg-accent-500/10 border border-accent-500/20 text-accent-400 text-[10px] uppercase font-bold flex items-center gap-1">
       <span className="hidden sm:inline">Save</span>

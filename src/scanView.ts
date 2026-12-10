@@ -8,6 +8,9 @@ export interface ScanNode {
   counted: boolean;
   child_count: number;
   can_delete: boolean;
+  /** This name or a folder above it had bytes that are not UTF-8: the name is
+   * shown with `\xHH` escapes, so the entry is never saved or deleted. */
+  escaped_path?: true;
   /** Seconds since the epoch: a file's modification time, or the newest inside a folder. */
   modified?: number | null;
 }
@@ -74,8 +77,13 @@ const textBytes = (value: string) => {
   const bytes = encoder.encode(value);
   return decoder.decode(bytes) === value ? bytes.length : Infinity;
 };
-const entryName = (value: unknown): value is string => typeof value === "string" && value !== "" && value !== "." && value !== ".."
-  && !value.includes("/") && !value.includes("\0") && textBytes(value) <= 255;
+// Names are at most 255 bytes on the phone. In an escaped name each byte that
+// is not UTF-8 is shown as the four characters `\xHH`, so only those may be
+// longer; display-only lists allow that length too.
+const ESCAPED = 4;
+const entryName = (value: unknown, maxBytes = 255): value is string => typeof value === "string" && value !== "" && value !== "."
+  && value !== ".." && !value.includes("/") && !value.includes("\0") && textBytes(value) <= maxBytes;
+const shownName = (value: unknown): value is string => entryName(value, ESCAPED * 255);
 export interface ScanProgress {
   scan_id: string;
   files: number;
@@ -88,7 +96,7 @@ export function parseScanProgress(value: unknown, scanId: string): ScanProgress 
   if (!isRecord(value) || value.scan_id !== scanId || !isCount(value.files)
     || !isCount(value.directories) || !isCount(value.total_size)
     || !Array.isArray(value.recent_names) || value.recent_names.length > 5
-    || !value.recent_names.every(entryName)) return null;
+    || !value.recent_names.every(shownName)) return null;
   return { scan_id: scanId, files: value.files, directories: value.directories,
     total_size: value.total_size, recent_names: value.recent_names };
 }
@@ -105,7 +113,8 @@ function isScanNode(node: unknown): node is ScanNode {
     && (node.parent_id === null || isU32(node.parent_id)) && isCount(node.size)
     && isCount(node.child_count) && typeof node.counted === "boolean" && typeof node.can_delete === "boolean"
     && (node.type === "directory" || (node.type === "file" && node.child_count === 0))
-    && (node.counted || (node.size === 0 && node.child_count === 0));
+    && (node.counted || (node.size === 0 && node.child_count === 0))
+    && (node.escaped_path === undefined || (node.escaped_path === true && !node.can_delete));
 }
 
 export function parseScanView(raw: string, scope: ScanScope, nodeId: number): ScanView {
@@ -138,24 +147,27 @@ export function parseNodeReference(value: unknown, expected: NodeContext): Pick<
   const node = value.node;
   if (!isScanNode(node) || node.size > expected.total_size) throw invalidNode();
   const pathBytes = textBytes(value.path);
-  if (pathBytes > 16 * 1024 || (node.can_delete && (expected.read_only || node.id === 0
+  const scale = node.escaped_path ? ESCAPED : 1;
+  const name = (part: unknown) => entryName(part, scale * 255);
+  if (pathBytes > scale * 16 * 1024 || (node.can_delete && (expected.read_only || node.id === 0
     || /[\r\n\0]/.test(value.path) || pathBytes + "DELETE ".length > 16 * 1024))) throw invalidNode();
   if (node.id === 0) {
     const rootName = expected.root_path === "/" ? "/" : expected.root_path.slice(expected.root_path.lastIndexOf("/") + 1);
     if (node.parent_id !== null || node.type !== "directory" || !node.counted
       || node.name !== rootName || value.path !== expected.root_path) throw invalidNode();
   } else {
-    if (!isU32(node.parent_id) || node.parent_id >= node.id || !entryName(node.name)) throw invalidNode();
+    if (!isU32(node.parent_id) || node.parent_id >= node.id || !name(node.name)) throw invalidNode();
     const prefix = expected.root_path === "/" ? "/" : `${expected.root_path}/`;
     const relative = value.path.startsWith(prefix) ? value.path.slice(prefix.length) : "";
     const parts = relative.split("/");
-    if (!parts.every(entryName) || parts[parts.length - 1] !== node.name
+    if (!parts.every(name) || parts[parts.length - 1] !== node.name
       || (node.parent_id === 0) !== (parts.length === 1)) throw invalidNode();
   }
   return { path: value.path, node: {
     id: node.id, parent_id: node.parent_id, name: node.name,
     type: node.type, size: node.size, counted: node.counted, child_count: node.child_count, can_delete: node.can_delete,
     ...(node.modified === undefined ? {} : { modified: node.modified }),
+    ...(node.escaped_path ? { escaped_path: true } : {}),
   } };
 }
 
@@ -178,8 +190,8 @@ export function parseScanSummary(data: unknown): ScanResponse {
       || !Array.isArray(unreadable.paths) || unreadable.paths.length > maxUnreadableDirectories
       || (unreadable.omitted > 0 && unreadable.paths.length !== maxUnreadableDirectories)
       || unreadable.paths.length > data.errors || unreadable.omitted > data.errors - unreadable.paths.length
-      || !unreadable.paths.every(path => typeof path === "string" && textBytes(path) <= 16 * 1024
-        && (path === data.root_path || (path.startsWith(prefix) && path.slice(prefix.length).split("/").every(entryName))))
+      || !unreadable.paths.every(path => typeof path === "string" && textBytes(path) <= ESCAPED * 16 * 1024
+        && (path === data.root_path || (path.startsWith(prefix) && path.slice(prefix.length).split("/").every(shownName))))
       || new Set(unreadable.paths).size !== unreadable.paths.length) throw invalid();
   }
   const { node } = parseNodeReference({ node: data.root, path: data.root_path }, {

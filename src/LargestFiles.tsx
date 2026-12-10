@@ -48,8 +48,8 @@ export function LargestFiles({ scope, busy, onZoom, onNuke, onExport }: {
         <span className="text-xs text-zinc-300 font-mono shrink-0">{formatBytes(node.size)}</span>
         <div className="flex flex-col gap-2 shrink-0 text-xs">
           <button disabled={busy || node.parent_id === null} onClick={() => onZoom(node.parent_id!)} className="text-accent-400 hover:underline">Show folder</button>
-          <button aria-label={`Save ${node.name}`} disabled={busy} onClick={() => onExport(node.id, node.name, node.size)}
-            className="text-accent-400 hover:underline disabled:text-zinc-600">Save</button>
+          {!node.escaped_path && <button aria-label={`Save ${node.name}`} disabled={busy} onClick={() => onExport(node.id, node.name, node.size)}
+            className="text-accent-400 hover:underline disabled:text-zinc-600">Save</button>}
           <button aria-label={`Delete ${node.name}`} disabled={busy || !node.can_delete} onClick={event => onNuke(node.id, event.currentTarget)}
             className="text-red-400 hover:underline disabled:text-zinc-600">Delete</button>
         </div>

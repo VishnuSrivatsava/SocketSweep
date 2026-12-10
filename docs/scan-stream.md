@@ -44,9 +44,24 @@ selected payload directly. A batch contains 1–128 entries.
 IDs are contiguous from zero in stream order. A parent must already exist and
 be a counted directory. ID zero is the sole root, with the name derived from
 the `started` root (`/` names itself). Names remain exact UTF-8 bytes; child
-names cannot be empty, `.`, `..`, contain slash/NUL, or exceed 255 bytes. Invalid
-UTF-8 causes refusal, never replacement characters in a usable path. Support
-for arbitrary filename bytes remains future protocol work.
+names cannot be empty, `.`, `..`, contain slash/NUL, or exceed 255 bytes.
+
+Names are raw filesystem bytes, so a name may not be UTF-8. Android refuses
+such names in shared storage, but ext4 accepts them elsewhere, for example under
+`/data` in a root scan. JSON syntax is ASCII, so these bytes can only appear
+inside strings. The host reads a frame that is not UTF-8 by decoding each such
+byte as its own marker, then:
+
+- shows the name with each such byte as `\xHH` (for example `bad\xFFname`);
+- checks the 255-byte limit, and the path's length and depth, against the
+  bytes on the phone;
+- still counts the entry's bytes, files and folders in every total;
+- marks the entry and everything below it with `escaped_path`. Their shown path
+  is not the path on the phone, so they are never deleted, saved, archived or
+  hashed for duplicates, and the UI offers none of those actions.
+
+A `started` or `done` frame that is not UTF-8 is still refused. An `error`
+message is shown with the same escapes.
 
 Kinds are `file`, `directory`, and `other`. File sizes are logical bytes.
 Directory and other record sizes are zero: the host derives directory sums.

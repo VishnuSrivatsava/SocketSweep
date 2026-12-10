@@ -7,7 +7,7 @@ import type { ScanNode, ScanResponse } from "./scanView";
 import { formatBytes } from "./formatBytes";
 import { usePagingFocus } from "./usePagingFocus";
 
-const isSelectableFile = (node: ScanNode) => node.type === "file" && node.counted;
+const isSelectableFile = (node: ScanNode) => node.type === "file" && node.counted && !node.escaped_path;
 // Keep in sync with MAX_SEARCH_QUERY_BYTES in scan_store.rs.
 const MAX_SEARCH_QUERY_BYTES = 255;
 const utf8 = new TextEncoder();
@@ -195,7 +195,7 @@ export function SearchFiles({ scope, folder, category, active = true, busy, onZo
           <button data-search-result={category ? undefined : node.id} disabled={busy || node.parent_id === null}
             onClick={() => onZoom(node.type === "directory" ? node.id : node.parent_id!, node.id)}
             className="text-accent-400 hover:underline">Show folder</button>
-          {node.type === "file" && <button aria-label={`Save ${node.name}`} disabled={busy}
+          {node.type === "file" && !node.escaped_path && <button aria-label={`Save ${node.name}`} disabled={busy}
             onClick={() => onExport(node.id, node.name, node.size)}
             className="text-accent-400 hover:underline disabled:text-zinc-600">Save</button>}
           <button aria-label={`Delete ${node.name}`} disabled={busy || !node.can_delete} onClick={event => onNuke(node.id, event.currentTarget)}
