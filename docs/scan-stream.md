@@ -3,7 +3,7 @@
 Version 2 adds each entry's modification time (`mtime`); everything else is
 unchanged from version 1. The file keeps its v1 name so existing links work.
 
-`PING` reports authenticated protocol version 5 and advertises
+`PING` reports authenticated protocol version 6 and advertises
 `scan_stream_version: 2`. The desktop bridge requires both. Each connection
 still begins with `AUTH <64-hex-character session secret>\n`. The new command
 is `SCAN_STREAM <absolute root>\n`; legacy `SCAN` remains available for
@@ -210,5 +210,5 @@ The host checks the exact stream root, access mode, metadata version and
 canonical path before using it for history. Metadata failure does not invalidate
 a completed scan, but it cannot create or select a history baseline. Older
 daemons return Unknown command: scans continue, history remains unavailable
-until the daemon is rebuilt. This additive command changes neither session
-protocol v3 nor scan-stream v1; older clients do not need to request it.
+until the daemon is rebuilt. The command was added without changing the
+protocol version (then v3, stream v1); older clients do not need to request it.

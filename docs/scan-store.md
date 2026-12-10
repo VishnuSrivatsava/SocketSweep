@@ -88,8 +88,9 @@ the folder collapses, or the view/snapshot changes.
   it. Queries see a complete revision or fail as stale. Late UI responses
   cannot replace newer requests, and old confirmations cannot survive a rescan.
 
-Stream v1 does not encode arbitrary raw-byte names. Non-UTF-8 data is rejected,
-never replaced with a different filename. Accepted names retain their bytes;
+Names that are not valid UTF-8 are kept with each such byte marked, shown as
+`\xHH`, and flagged `escaped_path` so no file operation can use them (see
+[scan stream](scan-stream.md)). Other names retain their bytes;
 full paths are reconstructed transiently, not stored on every UI row. Deleted
 subtree records remain allocated until the next scan/disconnect; tombstones
 preserve ID safety.
