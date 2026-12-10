@@ -81,6 +81,8 @@ interface TreeProps {
   depth: number;
   onNuke: (nodeId: number, trigger: HTMLButtonElement) => void;
   onExport: (nodeId: number, name: string, size: number) => void;
+  /** Uploads files from the computer into a folder the catalog allows. */
+  onUpload?: (nodeId: number, name: string) => void;
   onZoom: (nodeId: number) => void;
   expanded: Set<number>;
   toggle: (nodeId: number) => void;
@@ -126,13 +128,14 @@ function DirectoryQuery({ node, scope, expanded, register, rootView, options }: 
     <DirectoryQuery key={child.id} node={child} scope={scope} expanded={expanded} register={register} options={options} />) : null;
 }
 
-function FileRow({ row, open, busy, active, onNuke, onExport, onZoom, toggle }: {
+function FileRow({ row, open, busy, active, onNuke, onExport, onUpload, onZoom, toggle }: {
   row: NodeRow;
   open: boolean;
   busy: boolean;
   active: boolean;
   onNuke: TreeProps["onNuke"];
   onExport: TreeProps["onExport"];
+  onUpload: TreeProps["onUpload"];
   onZoom: TreeProps["onZoom"];
   toggle: TreeProps["toggle"];
 }) {
@@ -161,6 +164,11 @@ function FileRow({ row, open, busy, active, onNuke, onExport, onZoom, toggle }: 
       className="opacity-0 group-hover:opacity-100 focus:opacity-100 ml-1 px-2 py-1 rounded-md bg-accent-500/10 border border-accent-500/20 text-accent-400 text-[10px] uppercase font-bold flex items-center gap-1">
       <span className="hidden sm:inline">Save</span>
     </button>}
+    {isDir && node.can_upload && onUpload && <button disabled={busy} tabIndex={active ? 0 : -1} onClick={() => onUpload(node.id, node.name)}
+      title={`Upload files into ${node.name}`} aria-label={`Upload files into ${node.name}`}
+      className="opacity-0 group-hover:opacity-100 focus:opacity-100 ml-1 px-2 py-1 rounded-md bg-accent-500/10 border border-accent-500/20 text-accent-400 text-[10px] uppercase font-bold flex items-center gap-1">
+      <span className="hidden sm:inline">Upload</span>
+    </button>}
     {depth > 0 && node.can_delete && <button disabled={busy} tabIndex={active ? 0 : -1} onClick={event => onNuke(node.id, event.currentTarget)}
       title={`Delete ${node.name}`} aria-label={`Delete ${node.name}`}
       className="btn-nuke opacity-0 group-hover:opacity-100 focus:opacity-100 ml-1 px-2 py-1 rounded-md bg-danger-600/20 border border-danger-500/30 text-danger-400 hover:bg-danger-500/30 text-[10px] uppercase font-bold flex items-center gap-1">
@@ -169,7 +177,7 @@ function FileRow({ row, open, busy, active, onNuke, onExport, onZoom, toggle }: 
   </div>;
 }
 
-export function FileTreeNode({ node, scope, parentSize, depth, onNuke, onExport, onZoom, expanded, toggle, busy, rootView, options = DEFAULT_FILE_VIEW }: TreeProps) {
+export function FileTreeNode({ node, scope, parentSize, depth, onNuke, onExport, onUpload, onZoom, expanded, toggle, busy, rootView, options = DEFAULT_FILE_VIEW }: TreeProps) {
   const [views, setViews] = useState(() => new Map<string, DirectoryView>());
   const register = useCallback<RegisterView>((key, view) => {
     setViews(previous => new Map(previous).set(key, view));
@@ -302,7 +310,7 @@ export function FileTreeNode({ node, scope, parentSize, depth, onNuke, onExport,
             if (target !== undefined) focusNode(target);
           } : undefined}>
           {row.kind === "node" ? <FileRow row={row} open={expanded.has(row.node.id)} busy={busy} active={row.node.id === active}
-            onNuke={onNuke} onExport={onExport} onZoom={onZoom} toggle={toggle} />
+            onNuke={onNuke} onExport={onExport} onUpload={onUpload} onZoom={onZoom} toggle={toggle} />
             : row.view?.error ? <QueryError error={row.view.error} retry={row.view.retry} />
             : row.view?.page?.matching === 0 ? <p className="py-2 text-xs text-zinc-500" style={{ paddingLeft: `${28 + row.depth * 16}px` }}>
               Nothing in this folder matches the age filter.

@@ -5,7 +5,7 @@ import ts from "typescript";
 
 const source = await readFile(new URL("../src/exportTransfer.ts", import.meta.url), "utf8");
 const { outputText } = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.ESNext } });
-const { parseExportProgress, parseExportResult, parseBulkExportResult, classifyExportError } = await import(
+const { parseExportProgress, parseExportResult, parseBulkExportResult, parseUploadResult, classifyExportError } = await import(
   `data:text/javascript;base64,${Buffer.from(outputText).toString("base64")}`);
 
 const EXPORT_ID = "e-1234";
@@ -105,4 +105,25 @@ test("bulk results must list exactly the saved files and their total", () => {
 test("a bulk save cancelled part-way still reads as a cancellation", () => {
   assert.equal(classifyExportError("Saved 2 of 5 files, then stopped: Export cancelled"), "cancelled");
   assert.equal(classifyExportError("Saved 2 of 5 files, then stopped: Device connection lost. Reconnect and retry."), "stale-session");
+});
+
+test("upload results must list each phone file inside the folder, with the total", () => {
+  const files = [{ name: "a.jpg", path: "/sdcard/Download/a.jpg", size: 3 }, { name: "a (2).jpg", path: "/sdcard/Download/a (2).jpg", size: 7 }];
+  const result = { status: "uploaded", folder: "/sdcard/Download", count: 2, size: 10, files };
+  assert.deepEqual(parseUploadResult(result), { folder: "/sdcard/Download", count: 2, size: 10, files });
+  for (const broken of [
+    { ...result, status: "saved" },
+    { ...result, count: 3 },
+    { ...result, size: 11 },
+    { ...result, folder: "" },
+    { ...result, files: [files[0], { ...files[1], path: "/sdcard/DCIM/a (2).jpg" }] },
+    { ...result, files: [files[0], { ...files[1], size: -1 }] },
+    { ...result, count: 0, size: 0, files: [] },
+  ]) assert.throws(() => parseUploadResult(broken), /unexpected result/);
+});
+
+test("a cancelled upload reads as a cancellation, whole or part-way", () => {
+  assert.equal(classifyExportError("Upload cancelled"), "cancelled");
+  assert.equal(classifyExportError("Uploaded 1 of 3 files, then stopped: Upload cancelled"), "cancelled");
+  assert.equal(classifyExportError("Not enough free space on the phone for a.jpg."), "failed");
 });

@@ -47,6 +47,7 @@ export function DeviceWorkspace({ spec, label, active, pushToast, addLog, onEnde
           onNuke={workspace.handleNuke}
           onExport={workspace.handleExport}
           onExportMany={workspace.handleExportMany}
+          onUpload={workspace.handleUpload}
           onArchive={workspace.handleArchive}
           duplicateCheck={workspace.duplicateCheck}
           onFindDuplicates={workspace.handleFindDuplicates}
@@ -74,6 +75,7 @@ export function DeviceWorkspace({ spec, label, active, pushToast, addLog, onEnde
         bytesCopied={exportState.bytesCopied}
         totalBytes={exportState.totalBytes}
         archive={exportState.archive}
+        upload={exportState.upload}
         cancelling={workspace.exportCancelling}
         onCancel={workspace.handleCancelExport}
       />}

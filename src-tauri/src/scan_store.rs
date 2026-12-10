@@ -255,6 +255,9 @@ struct NodeSummary<'a> {
     /// the name is shown escaped and the entry cannot be saved or deleted.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     escaped_path: bool,
+    /// A folder that files from the computer may be uploaded into.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    can_upload: bool,
     /// Seconds since the epoch: a file's modification time, or the newest
     /// time inside a folder. Null when the phone reported none.
     modified: Option<i64>,
@@ -312,6 +315,14 @@ pub struct DeletePlan {
 
 /// Prepared under the store lock like `DeletePlan`. Export never mutates the
 /// catalog: failures downstream must not quarantine the snapshot.
+#[derive(Debug)]
+pub struct UploadPlan {
+    pub(crate) generation: String,
+    pub(crate) revision: u32,
+    /// The phone folder the files go into.
+    pub folder: String,
+}
+
 pub struct ExportPlan {
     pub(crate) generation: String,
     pub(crate) revision: u32,
@@ -454,6 +465,42 @@ impl Catalog {
             && path.len() + "DELETE ".len() <= crate::MAX_COMMAND_BYTES
             && !path.contains(['\r', '\n', '\0'])
     }
+    /// The phone path of folder `id` when uploads may land in it: a folder in
+    /// shared storage, outside the `Android` folder that holds app data, in a
+    /// normal-mode scan, with a name the command line can carry.
+    fn upload_folder(&self, id: u32) -> Result<String, String> {
+        let node = &self.response.nodes[id as usize];
+        if node.kind != Kind::Directory {
+            return Err("Choose a folder to upload into.".into());
+        }
+        if self.response.read_only {
+            return Err("Upload is unavailable in read-only root sessions; scan in normal mode instead.".into());
+        }
+        if node.escaped_path {
+            return Err("This folder's name is not valid text, so files cannot be uploaded into it.".into());
+        }
+        let path = self.path(id);
+        let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+        let relative = cleanup::shared_relative(&parts).filter(|_| shared_storage_root(self.response.root()));
+        let Some(relative) = relative else {
+            return Err("Files can be uploaded into shared storage only.".into());
+        };
+        if relative.first().is_some_and(|first| first.eq_ignore_ascii_case("Android")) {
+            return Err("The Android folder holds app data; upload somewhere else.".into());
+        }
+        // Room for "PUT <size> <mtime> " and the longest file name.
+        if path.len() + "PUT 18446744073709551615 9223372036854775807 /".len() + crate::upload::MAX_NAME_BYTES > crate::MAX_COMMAND_BYTES
+            || path.contains(['\r', '\n', '\0'])
+        {
+            return Err("This folder's path is too long to upload into.".into());
+        }
+        Ok(path)
+    }
+    pub fn prepare_upload(&self, generation: &str, revision: u32, id: u32) -> Result<UploadPlan, String> {
+        self.scope(generation, revision)?;
+        self.node(id)?;
+        Ok(UploadPlan { generation: generation.into(), revision, folder: self.upload_folder(id)? })
+    }
     fn summary_node(&self, id: u32) -> NodeSummary<'_> {
         let node = &self.response.nodes[id as usize];
         NodeSummary {
@@ -470,6 +517,7 @@ impl Catalog {
             child_count: self.children.get(id).len(),
             can_delete: self.can_delete(id),
             escaped_path: node.escaped_path,
+            can_upload: self.upload_folder(id).is_ok(),
             modified: (node.newest != UNKNOWN_TIME).then_some(node.newest),
         }
     }
@@ -2885,6 +2933,33 @@ mod tests {
 
     fn sdcard(entries: &mut [Value]) {
         entries[0]["name"] = "sdcard".into();
+    }
+
+    #[test]
+    fn uploads_land_in_shared_storage_folders_outside_android() {
+        let mut entries = vec![
+            root(),
+            entry(1, Some(0), "Download", "directory", 0, true),
+            entry(2, Some(0), "Android", "directory", 0, true),
+            entry(3, Some(2), "media", "directory", 0, true),
+            entry(4, Some(1), "a.jpg", "file", 5, true),
+        ];
+        sdcard(&mut entries);
+        let store = Catalog::new(rooted_fixture("/sdcard", &entries, false), "generation-a".into());
+        assert_eq!(store.prepare_upload("generation-a", 0, 1).unwrap().folder, "/sdcard/Download");
+        assert_eq!(store.prepare_upload("generation-a", 0, 0).unwrap().folder, "/sdcard");
+        assert!(store.prepare_upload("generation-a", 0, 2).unwrap_err().contains("Android folder"));
+        assert!(store.prepare_upload("generation-a", 0, 3).unwrap_err().contains("Android folder"));
+        assert!(store.prepare_upload("generation-a", 0, 4).unwrap_err().contains("Choose a folder"));
+        assert!(store.prepare_upload("generation-b", 0, 1).is_err());
+        assert_eq!(view(&store, 1)["node"]["can_upload"], true);
+        assert!(view(&store, 2)["node"].get("can_upload").is_none());
+        assert!(view(&store, 4)["node"].get("can_upload").is_none());
+
+        let root_scan = Catalog::new(rooted_fixture("/sdcard", &entries, true), "generation-a".into());
+        assert!(root_scan.prepare_upload("generation-a", 0, 1).unwrap_err().contains("read-only"));
+        let other = Catalog::new(fixture(&[root()], false), "generation-a".into());
+        assert!(other.prepare_upload("generation-a", 0, 0).unwrap_err().contains("shared storage"));
     }
 
     #[test]

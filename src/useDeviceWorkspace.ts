@@ -1,6 +1,6 @@
 import { useState, useCallback, useEffect, useRef } from "react";
 import { invoke, Channel } from "@tauri-apps/api/core";
-import { deleteScanNode, deleteScanNodes, getScanNode, exportScanFile, exportScanFiles, cancelExport, findDuplicates, archiveScanFiles, MAX_BULK_DELETE, MAX_BULK_EXPORT } from "./scanIpc";
+import { deleteScanNode, deleteScanNodes, getScanNode, exportScanFile, exportScanFiles, uploadScanFiles, cancelExport, findDuplicates, archiveScanFiles, MAX_BULK_DELETE, MAX_BULK_EXPORT } from "./scanIpc";
 import { parseDuplicateProgress } from "./duplicateResults";
 import type { DuplicatePage, DuplicateProgress } from "./duplicateResults";
 import { confirmDaemonShutdown, stopDaemon } from "./daemonIpc";
@@ -249,22 +249,23 @@ export function useDeviceWorkspace(
   // the transfer is read-only, unlike deletion.
   const [exportState, setExportState] = useState<{
     exportId: string; name: string; size: number; stage: ExportStage; bytesCopied: number; totalBytes: number;
-    count: number; item?: number; archive?: boolean;
+    count: number; item?: number; archive?: boolean; upload?: boolean;
   } | null>(null);
   const [exportCancelling, setExportCancelling] = useState(false);
   const exportActive = useRef<string | null>(null);
 
   /** Runs one save (a file or a selection) behind the progress dialog. */
   const runExport = useCallback(async (
-    label: { name: string; size: number; count: number },
+    label: { name: string; size: number; count: number; upload?: boolean },
     save: (scope: ScanScope, exportId: string, onProgress: Channel<unknown>) => Promise<{ toast: string; log: string; caveat: string | null }>,
   ) => {
     const scope = snapshot.current;
     if (!scope || actionPending.current) return;
     // Export eligibility follows the shell-readable shared-storage policy, so
     // read-only root sessions cannot export regardless of what they scanned.
+    const tag = label.upload ? "UPLOAD" : "EXPORT";
     if (scope.read_only) {
-      toast("Export is available in normal-mode scans only.", "info");
+      toast(`${label.upload ? "Upload" : "Export"} is available in normal-mode scans only.`, "info");
       return;
     }
     actionPending.current = true;
@@ -273,13 +274,14 @@ export function useDeviceWorkspace(
     exportActive.current = exportId;
     setExportCancelling(false);
     setExportState({ exportId, ...label, stage: "transferring", bytesCopied: 0, totalBytes: label.size });
-    log(`[EXPORT] Requesting ${label.name}${label.count > 1 ? "" : ` (${formatBytes(label.size)})`}...`);
+    log(label.upload ? `[UPLOAD] Choosing files for ${label.name}...`
+      : `[EXPORT] Requesting ${label.name}${label.count > 1 ? "" : ` (${formatBytes(label.size)})`}...`);
     const onProgress = new Channel<unknown>();
     onProgress.onmessage = (progress) => {
       const parsed = parseExportProgress(progress, exportId);
       if (exportActive.current === exportId && parsed) {
         setExportState(prev => prev && prev.exportId === exportId
-          ? { ...prev, stage: parsed.stage, bytesCopied: parsed.bytesCopied, totalBytes: parsed.totalBytes, item: parsed.item }
+          ? { ...prev, stage: parsed.stage, bytesCopied: parsed.bytesCopied, totalBytes: parsed.totalBytes, item: parsed.item, count: parsed.items ?? prev.count }
           : prev);
       }
       // Release backpressure for this channel even if the payload was ignored.
@@ -296,7 +298,8 @@ export function useDeviceWorkspace(
       const message = errorText(err);
       const cancelled = classifyExportError(message) === "cancelled";
       toast(message, cancelled ? "info" : "error");
-      log(message === "Export cancelled" ? "[EXPORT] Cancelled." : `[${cancelled ? "EXPORT" : "ERROR"}] Export ${cancelled ? "stopped" : "failed"}: ${message}`);
+      const verb = label.upload ? "Upload" : "Export";
+      log(message === `${verb} cancelled` ? `[${tag}] Cancelled.` : `[${cancelled ? tag : "ERROR"}] ${verb} ${cancelled ? "stopped" : "failed"}: ${message}`);
     } finally {
       if (exportActive.current === exportId) {
         exportActive.current = null;
@@ -319,6 +322,22 @@ export function useDeviceWorkspace(
       };
     },
   ), [runExport]);
+
+  /** Uploads files picked on the computer into scanned folder `nodeId`. The
+   * scan is not changed: the new files show up after a rescan. */
+  const handleUpload = useCallback((nodeId: number, name: string) => runExport(
+    { name, size: 0, count: 0, upload: true },
+    async (scope, uploadId, onProgress) => {
+      const result = await uploadScanFiles(scope, nodeId, uploadId, onProgress);
+      for (const file of result.files) log(`[UPLOAD] Saved ${file.path} — ${formatBytes(file.size)}`);
+      const what = result.count === 1 ? result.files[0].name : `${result.count.toLocaleString("en-US")} files`;
+      return {
+        toast: `Uploaded ${what} (${formatBytes(result.size)}) to ${name}. Rescan to see ${result.count === 1 ? "it" : "them"} here.`,
+        log: `[UPLOAD] Uploaded ${result.count} file${result.count === 1 ? "" : "s"} to ${result.folder}`,
+        caveat: null,
+      };
+    },
+  ), [runExport, log]);
 
   /** Saves every selected file into one folder chosen in the native picker. */
   const handleExportMany = useCallback((nodeIds: number[]) => {
@@ -501,7 +520,7 @@ export function useDeviceWorkspace(
   return {
     phase, statusText, scanData, busy, status, scanProgress, cancelScan, cancelling,
     confirmDelete, handleRescan, handleDisconnect, handleNuke, handleArchive, executeDelete, cancelDelete,
-    exportState, exportCancelling, handleExport, handleExportMany, handleCancelExport,
+    exportState, exportCancelling, handleExport, handleExportMany, handleUpload, handleCancelExport,
     duplicateCheck, handleFindDuplicates, handleCancelDuplicates, executeArchive,
   };
 }

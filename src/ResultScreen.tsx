@@ -36,6 +36,7 @@ export function ResultScreen({
   onNuke,
   onExport,
   onExportMany,
+  onUpload,
   onArchive,
   duplicateCheck = null,
   onFindDuplicates,
@@ -50,6 +51,7 @@ export function ResultScreen({
   onNuke: (nodeIds: number | number[], trigger: HTMLButtonElement) => void;
   onExport: (nodeId: number, name: string, size: number) => void;
   onExportMany?: (nodeIds: number[]) => void;
+  onUpload?: (nodeId: number, name: string) => void;
   onArchive?: (nodeIds: number[], trigger: HTMLButtonElement) => void;
   duplicateCheck?: (DuplicateProgress & { cancelling: boolean }) | null;
   onFindDuplicates?: () => Promise<DuplicatePage | null>;
@@ -298,7 +300,7 @@ export function ResultScreen({
         {!page && !view.error && <p role="status" className="px-3 py-2 text-xs text-zinc-500">Loading storage map…</p>}
         {view.error && <div data-directory-query={zoomId} data-directory-request={view.request}><QueryError error={view.error} retry={view.retry} /></div>}
         {page && <FileTreeNode node={page.node} scope={data} parentSize={page.node.size} depth={0}
-          onNuke={onNuke} onExport={onExport} onZoom={onZoom} expanded={expanded} toggle={toggle} busy={busy} rootView={view} options={fileView} />}
+          onNuke={onNuke} onExport={onExport} onUpload={onUpload} onZoom={onZoom} expanded={expanded} toggle={toggle} busy={busy} rootView={view} options={fileView} />}
 
       </section>
       </div>}

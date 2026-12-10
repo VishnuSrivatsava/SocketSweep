@@ -115,6 +115,11 @@ review the rest before deleting. See [how files are compared](docs/duplicates.md
 deletes each from the phone only after its copy is checked against the phone.
 See [what is checked and what stays](docs/archive.md).
 
+**Upload** on a folder in the file tree copies files from the computer into
+that folder on the phone. A file on the phone is never replaced: a clashing
+name gets a number, and Cancel leaves nothing behind. See
+[where files may land and the limits](docs/upload.md).
+
 **Safe to clear** lists WhatsApp sent media, Telegram downloads, gallery
 thumbnails, Android trash and old installers in Download, each with its size
 and why it is usually safe to remove. Anything you pick goes through the same
@@ -307,7 +312,7 @@ For a controlled phone experiment across 1, 2, 4 and 8 workers, see
 [the verified scan benchmark](docs/scan-benchmark.md). It checks matching trees
 and reports scan/stream medians without changing the app's default.
 
-The app uses scan stream v2 (advertised alongside protocol v5): bounded JSON
+The app uses scan stream v2 (advertised alongside protocol v6): bounded JSON
 frames arrive during traversal, with partial counts/recent entries and a cancel
 button. Successful results require verified totals, a terminal completion frame
 and EOF. Rebuild the daemon before running this version locally; older
