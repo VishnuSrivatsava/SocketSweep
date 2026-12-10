@@ -214,6 +214,10 @@ struct Source {
 
 fn open_source(path: &Path) -> Result<Source, String> {
     let name = phone_name(path)?;
+    // Windows cannot open a folder as a file at all, so say what it is first.
+    if std::fs::metadata(path).is_ok_and(|metadata| !metadata.is_file()) {
+        return Err(format!("{name} is not a regular file."));
+    }
     let file = std::fs::File::open(path).map_err(|e| format!("Cannot open {name}: {e}"))?;
     let metadata = file.metadata().map_err(|e| format!("Cannot read {name}: {e}"))?;
     if !metadata.is_file() {
