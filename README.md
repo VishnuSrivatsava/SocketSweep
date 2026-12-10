@@ -19,7 +19,7 @@
     <img src="https://img.youtube.com/vi/ttsc6Xf6Xb4/maxresdefault.jpg" alt="SocketSweep Demo Video" width="70%" />
   </a>
   <br />
-  <a href="https://youtu.be/ttsc6Xf6Xb4"><strong>▶ Watch the full demo and architecture breakdown</strong></a>
+  <a href="https://youtu.be/ttsc6Xf6Xb4"><img src="https://img.shields.io/badge/Watch_the_demo_%26_architecture_breakdown-FF0000?style=for-the-badge&logo=youtube&logoColor=white" alt="Watch the demo and architecture breakdown on YouTube" /></a>
 </div>
 
 ---
