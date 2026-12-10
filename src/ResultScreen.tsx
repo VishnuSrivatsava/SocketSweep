@@ -35,6 +35,7 @@ export function ResultScreen({
   onNuke,
   onExport,
   onExportMany,
+  onArchive,
   duplicateCheck = null,
   onFindDuplicates,
   onCancelDuplicates,
@@ -48,6 +49,7 @@ export function ResultScreen({
   onNuke: (nodeIds: number | number[], trigger: HTMLButtonElement) => void;
   onExport: (nodeId: number, name: string, size: number) => void;
   onExportMany?: (nodeIds: number[]) => void;
+  onArchive?: (nodeIds: number[], trigger: HTMLButtonElement) => void;
   duplicateCheck?: (DuplicateProgress & { cancelling: boolean }) | null;
   onFindDuplicates?: () => Promise<DuplicatePage | null>;
   onCancelDuplicates?: () => void;
@@ -233,7 +235,7 @@ export function ResultScreen({
         <div ref={searchPanel} hidden={mode !== "search"}
           className={mode === "search" ? "flex flex-col flex-1 min-h-0" : "hidden"}>
           <SearchFiles key={searchVisit} scope={data} folder={searchFolder} active={mode === "search"}
-            busy={busy} onZoom={zoomFromSearch} onNuke={onNuke} onNukeSelected={onNuke} onExport={onExport} onExportSelected={onExportMany} />
+            busy={busy} onZoom={zoomFromSearch} onNuke={onNuke} onNukeSelected={onNuke} onExport={onExport} onExportSelected={onExportMany} onArchiveSelected={onArchive} />
         </div>
       )}
       {duplicatesOpened && onFindDuplicates && <div hidden={mode !== "duplicates"}

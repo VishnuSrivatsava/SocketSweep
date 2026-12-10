@@ -13,6 +13,7 @@ import { parseAppUsage } from "./appUsageSummary";
 import type { AppUsageSort } from "./appUsageSummary";
 import { parseScanComparison } from "./scanComparison";
 import { parseDuplicatePage } from "./duplicateResults";
+import { parseArchiveResult } from "./archiveResult";
 
 export async function getLargestFiles(scope: Parameters<typeof parseLargestFiles>[1], limit: number) {
   const raw = await invoke<string>("get_largest_files", { serial: scope.serial, generation: scope.generation, revision: scope.revision, limit });
@@ -103,6 +104,16 @@ export async function exportScanFiles(
     serial: scope.serial, generation: scope.generation, revision: scope.revision, nodeIds, exportId, onProgress,
   });
   return parseBulkExportResult(JSON.parse(raw), nodeIds.length);
+}
+
+/** Saves files to a chosen folder, checks each copy, then deletes the matching ones. */
+export async function archiveScanFiles(
+  scope: ScanScope, nodeIds: number[], archiveId: string, onProgress: Channel<unknown>,
+) {
+  const raw = await invoke<string>("archive_files", {
+    serial: scope.serial, generation: scope.generation, revision: scope.revision, nodeIds, archiveId, onProgress,
+  });
+  return parseArchiveResult(raw, scope, nodeIds.length);
 }
 
 export async function cancelExport(exportId: string) {

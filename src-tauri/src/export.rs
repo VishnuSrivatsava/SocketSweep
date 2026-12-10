@@ -170,9 +170,9 @@ pub(crate) fn binding_matches(
     Ok(())
 }
 
-type ProgressSink<'a> = &'a dyn Fn(ExportProgress) -> Result<(), String>;
+pub(crate) type ProgressSink<'a> = &'a dyn Fn(ExportProgress) -> Result<(), String>;
 
-fn progress_stage(
+pub(crate) fn progress_stage(
     cancelled: &AtomicBool,
     progress_pending: &AtomicBool,
     send: ProgressSink<'_>,
@@ -477,16 +477,16 @@ fn copy_no_clobber(part: &Path, destination: &Path) -> Result<(), String> {
 }
 
 /// One file published by the export flow.
-struct Saved {
-    name: String,
-    path: String,
-    size: u64,
-    sha256: String,
-    caveat: Option<String>,
+pub(crate) struct Saved {
+    pub(crate) name: String,
+    pub(crate) path: String,
+    pub(crate) size: u64,
+    pub(crate) sha256: String,
+    pub(crate) caveat: Option<String>,
 }
 
 impl Saved {
-    fn json(&self) -> serde_json::Value {
+    pub(crate) fn json(&self) -> serde_json::Value {
         serde_json::json!({
             "name": self.name,
             "path": self.path,
@@ -518,7 +518,7 @@ pub(crate) fn run_export(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn save_file(
+pub(crate) fn save_file(
     destination: PathBuf,
     plan: &crate::scan_store::ExportPlan,
     binding: &SessionBinding,
@@ -798,6 +798,7 @@ mod tests {
             path: path.display().to_string(),
             name: "file.bin".into(),
             size,
+            mtime: 0,
         }
     }
 
@@ -1299,6 +1300,7 @@ mod tests {
             path: "/data/app/file.bin".into(),
             name: "file.bin".into(),
             size: 3,
+            mtime: 0,
         };
         let cancelled = AtomicBool::new(false);
         let pending = AtomicBool::new(false);
@@ -1520,6 +1522,7 @@ mod tests {
             path: tree.join("video.bin").display().to_string(),
             name: "video.bin".into(),
             size: payload.len() as u64,
+            mtime: 0,
         };
         let cancelled = AtomicBool::new(false);
         let pending = AtomicBool::new(false);
@@ -1645,6 +1648,7 @@ mod tests {
             path: path.into(),
             name: name.into(),
             size,
+            mtime: 0,
         }
     }
 

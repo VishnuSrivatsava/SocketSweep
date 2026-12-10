@@ -111,6 +111,10 @@ with bounded, fully paginated results. See [matching rules and bounds](docs/sear
 place, so nothing is copied to the computer; you pick the copy to keep and
 review the rest before deleting. See [how files are compared](docs/duplicates.md).
 
+**Archive selected** in Search copies files to a folder on the computer and
+deletes each from the phone only after its copy is checked against the phone.
+See [what is checked and what stays](docs/archive.md).
+
 The Package folders view groups scanned app-related folders by package ID.
 See [coverage and recognized paths](docs/package-folders.md) for its limits.
 

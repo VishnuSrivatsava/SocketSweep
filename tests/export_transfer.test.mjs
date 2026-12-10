@@ -23,7 +23,7 @@ test("accepts well-formed progress payloads with a matching export id", () => {
 test("rejects foreign, malformed, or lying progress payloads", () => {
   assert.equal(parseExportProgress(progress(), "other-id"), null);
   assert.equal(parseExportProgress(progress({ export_id: 7 }), EXPORT_ID), null);
-  assert.equal(parseExportProgress(progress({ stage: "verifying" }), EXPORT_ID), null);
+  assert.equal(parseExportProgress(progress({ stage: "uploading" }), EXPORT_ID), null);
   assert.equal(parseExportProgress(progress({ stage: null }), EXPORT_ID), null);
   assert.equal(parseExportProgress(progress({ bytes_copied: -1 }), EXPORT_ID), null);
   assert.equal(parseExportProgress(progress({ bytes_copied: 1.5 }), EXPORT_ID), null);

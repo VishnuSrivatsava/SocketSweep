@@ -312,6 +312,8 @@ pub struct ExportPlan {
     pub path: String,
     pub name: String,
     pub size: u64,
+    /// The scanned modification time, so the phone can tell the file changed.
+    pub(crate) mtime: i64,
 }
 
 /// ASCII letters compare case-insensitively, matching the file-type
@@ -1190,6 +1192,7 @@ impl Catalog {
             path,
             name: node.name.to_string(),
             size: node.size,
+            mtime: node.mtime,
         })
     }
     fn commit_delete(&mut self, plan: &DeletePlan, message: &str) -> Result<String, String> {
