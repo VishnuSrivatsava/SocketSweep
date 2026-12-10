@@ -279,8 +279,11 @@ jobs:
         run: |
           set -euo pipefail
 
-          APPIMAGE=$(find src-tauri/target/release/bundle/appimage -name "*.AppImage" | head -1)
-          [ -n "$APPIMAGE" ] || { echo "::error::No AppImage found in src-tauri/target/release/bundle/appimage"; exit 1; }
+          # Only the app's own AppImage: the bundler also keeps helper
+          # AppImages (linuxdeploy plugins) under bundle/appimage/tools/.
+          mapfile -t FOUND < <(find src-tauri/target/release/bundle/appimage -maxdepth 1 -type f -name "SocketSweep_*.AppImage")
+          [ "${#FOUND[@]}" -eq 1 ] || { echo "::error::Expected one SocketSweep AppImage in bundle/appimage, found ${#FOUND[@]}"; exit 1; }
+          APPIMAGE="${FOUND[0]}"
           APPIMAGE=$(realpath "$APPIMAGE")
           echo "Patching: $APPIMAGE"
 
