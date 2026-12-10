@@ -149,3 +149,16 @@ body {
   box-shadow: 0 0 16px oklch(0.60 0.22 15 / 0.4);
   transform: scale(1.05);
 }
+
+/* A folder row with files dragged over it from the computer (#292). */
+.file-row.drop-target {
+  background: color-mix(in srgb, var(--color-accent-500) 18%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-accent-400) 60%, transparent);
+}
+
+/* While a row's actions show, its date and size bar step aside so the name
+   keeps room beside four buttons. */
+.file-row:hover .row-detail,
+.file-row:focus-within .row-detail {
+  display: none;
+}

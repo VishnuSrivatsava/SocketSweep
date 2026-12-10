@@ -6,6 +6,11 @@
 //! existing name. When a name is taken, the next free `name (2).ext` is tried,
 //! so nothing on the phone is ever replaced. Closing the connection (Cancel,
 //! an unplugged cable) makes the phone remove the partial file.
+//!
+//! A folder (picked, or dropped with files) is copied with everything in it:
+//! the daemon's `MKDIR` creates each folder new, and refuses a name that
+//! exists, so a folder upload only ever writes into folders it created. The
+//! top folder gets the next free `name (2)` when its name is taken.
 
 use crate::export::{ExportProgress, ProgressSink, SessionBinding};
 use serde::Deserialize;
@@ -19,6 +24,13 @@ use std::time::Duration;
 pub(crate) const MAX_NAME_BYTES: usize = 255;
 /// The most files one upload accepts.
 pub(crate) const MAX_UPLOAD_FILES: usize = 1000;
+/// The most folders one upload creates.
+pub(crate) const MAX_UPLOAD_FOLDERS: usize = 1000;
+/// How deep a picked folder may go. The phone allows 64 levels below the
+/// scan root, and the target folder already uses some of them.
+const MAX_UPLOAD_DEPTH: usize = 32;
+/// Computer bookkeeping files that are never copied to the phone.
+const IGNORED_NAMES: [&str; 3] = [".DS_Store", "Thumbs.db", "desktop.ini"];
 /// One file may be at most this large; matches the daemon.
 const MAX_UPLOAD_BYTES: u64 = 64 << 30;
 /// How many numbered names (`name (2).ext`…) to try when a name is taken.
@@ -145,6 +157,21 @@ impl Transfer<'_> {
         if self.cancelled.load(Ordering::SeqCst) { CANCELLED.into() } else { LOST.into() }
     }
 
+    /// Creates the new folder `target`; an existing name is `NameTaken`.
+    fn mkdir(&self, target: &str, name: &str) -> Result<Attempt, String> {
+        let mut stream = self.connect()?;
+        let payload = crate::command_payload(&format!("MKDIR {target}"), &self.binding.token)?;
+        stream.write_all(payload.as_bytes()).map_err(|_| self.lost())?;
+        let mut reader = BufReader::new(stream);
+        let reply = read_reply(&mut reader).map_err(|error| if self.cancelled.load(Ordering::SeqCst) { CANCELLED.into() } else { error })?;
+        match reply.status.as_str() {
+            "ok" => Ok(Attempt::Uploaded),
+            "error" if reply.code.as_deref() == Some("exists") => Ok(Attempt::NameTaken),
+            "error" => Err(refusal(&reply, name)),
+            _ => Err("The phone returned an invalid upload response.".into()),
+        }
+    }
+
     /// Sends `file` as `target`. `progress` gets the bytes sent so far.
     #[allow(clippy::too_many_arguments)]
     fn put(
@@ -205,45 +232,244 @@ fn read_reply(reader: &mut impl BufRead) -> Result<Reply, String> {
     serde_json::from_slice(&line).map_err(|_| "The phone returned an invalid upload response.".into())
 }
 
-/// One local file to upload, opened and measured before any transfer.
-struct Source {
-    file: std::fs::File,
+/// One local file to upload, measured before any transfer and opened only
+/// when its turn comes.
+struct LocalFile {
+    path: PathBuf,
     name: String,
     size: u64,
     /// Modification time in seconds since the epoch, when the computer has one.
     mtime: Option<u64>,
 }
 
-fn open_source(path: &Path) -> Result<Source, String> {
-    let name = phone_name(path)?;
-    // Windows cannot open a folder as a file at all, so say what it is first.
-    if std::fs::metadata(path).is_ok_and(|metadata| !metadata.is_file()) {
-        return Err(format!("{name} is not a regular file."));
-    }
-    let file = std::fs::File::open(path).map_err(|e| format!("Cannot open {name}: {e}"))?;
-    let metadata = file.metadata().map_err(|e| format!("Cannot read {name}: {e}"))?;
-    if !metadata.is_file() {
-        return Err(format!("{name} is not a regular file."));
-    }
-    if metadata.len() > MAX_UPLOAD_BYTES {
-        return Err(format!("{name} is larger than one upload allows (64 GB)."));
-    }
-    let mtime = metadata
+/// A local folder and what it holds, in name order.
+struct LocalFolder {
+    name: String,
+    folders: Vec<LocalFolder>,
+    files: Vec<LocalFile>,
+}
+
+/// One picked or dropped item.
+enum Item {
+    File(LocalFile),
+    Folder(LocalFolder),
+}
+
+#[derive(Default)]
+struct Totals {
+    files: usize,
+    folders: usize,
+    bytes: u64,
+    /// Links and special files inside picked folders, which are not copied.
+    skipped: usize,
+    /// The longest path below the target folder, in bytes and in levels.
+    longest: usize,
+    deepest: usize,
+}
+
+fn modified(metadata: &std::fs::Metadata) -> Option<u64> {
+    metadata
         .modified()
         .ok()
         .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|age| age.as_secs())
-        .filter(|&seconds| seconds <= i64::MAX as u64);
-    Ok(Source { file, name, size: metadata.len(), mtime })
+        .filter(|&seconds| seconds <= i64::MAX as u64)
 }
 
-/// Uploads `files` into the phone folder `plan.folder`, in order. The first
-/// failure stops the run; files already uploaded stay, and the error says how
-/// many there were.
+fn local_file(path: &Path, name: String, metadata: &std::fs::Metadata) -> Result<LocalFile, String> {
+    if metadata.len() > MAX_UPLOAD_BYTES {
+        return Err(format!("{name} is larger than one upload allows (64 GB)."));
+    }
+    Ok(LocalFile { path: path.to_path_buf(), name, size: metadata.len(), mtime: modified(metadata) })
+}
+
+impl Totals {
+    fn add_file(&mut self, file: &LocalFile, relative: usize, depth: usize) -> Result<(), String> {
+        self.files += 1;
+        if self.files > MAX_UPLOAD_FILES {
+            return Err(format!("Choose at most {MAX_UPLOAD_FILES} files to upload at once."));
+        }
+        self.bytes = self.bytes.saturating_add(file.size);
+        self.reach(relative + file.name.len(), depth);
+        Ok(())
+    }
+
+    fn reach(&mut self, relative: usize, depth: usize) {
+        self.longest = self.longest.max(relative);
+        self.deepest = self.deepest.max(depth);
+    }
+}
+
+/// Reads a picked folder. Links are never followed: a link or special file
+/// inside it is skipped and counted. `relative` is the byte length of the
+/// folder's path below the target, `depth` its level (1 for the picked one).
+fn read_folder(path: &Path, name: String, relative: usize, depth: usize, totals: &mut Totals) -> Result<LocalFolder, String> {
+    if depth > MAX_UPLOAD_DEPTH {
+        return Err(format!("{name} is nested too deeply to upload (more than {MAX_UPLOAD_DEPTH} levels)."));
+    }
+    totals.folders += 1;
+    if totals.folders > MAX_UPLOAD_FOLDERS {
+        return Err(format!("Choose at most {MAX_UPLOAD_FOLDERS} folders to upload at once."));
+    }
+    totals.reach(relative, depth);
+    let entries = std::fs::read_dir(path).map_err(|e| format!("Cannot read {name}: {e}"))?;
+    let mut children = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("Cannot read {name}: {e}"))?;
+        children.push(entry.path());
+    }
+    children.sort();
+    let mut folder = LocalFolder { name, folders: Vec::new(), files: Vec::new() };
+    for child in children {
+        if child.file_name().and_then(|name| name.to_str()).is_some_and(|name| IGNORED_NAMES.contains(&name)) {
+            continue;
+        }
+        let child_name = phone_name(&child)?;
+        let metadata = std::fs::symlink_metadata(&child).map_err(|e| format!("Cannot read {child_name}: {e}"))?;
+        let child_relative = relative + 1 + child_name.len();
+        if metadata.is_dir() {
+            folder.folders.push(read_folder(&child, child_name, child_relative, depth + 1, totals)?);
+        } else if metadata.is_file() {
+            let file = local_file(&child, child_name, &metadata)?;
+            totals.add_file(&file, relative + 1, depth + 1)?;
+            folder.files.push(file);
+        } else {
+            totals.skipped += 1;
+        }
+    }
+    Ok(folder)
+}
+
+/// Measures every picked or dropped path before the first byte moves.
+fn read_items(paths: &[PathBuf]) -> Result<(Vec<Item>, Totals), String> {
+    let mut totals = Totals::default();
+    let mut items = Vec::with_capacity(paths.len());
+    for path in paths {
+        let name = phone_name(path)?;
+        // A picked item is what the user chose, so a link to it is followed.
+        let metadata = std::fs::metadata(path).map_err(|e| format!("Cannot read {name}: {e}"))?;
+        if metadata.is_dir() {
+            items.push(Item::Folder(read_folder(path, name.clone(), name.len(), 1, &mut totals)?));
+        } else if metadata.is_file() {
+            let file = local_file(path, name, &metadata)?;
+            totals.add_file(&file, 0, 0)?;
+            items.push(Item::File(file));
+        } else {
+            return Err(format!("{name} is not a regular file."));
+        }
+    }
+    Ok((items, totals))
+}
+
+/// Opens `file` for its turn and checks it is still the file that was measured.
+fn open_local(file: &LocalFile) -> Result<std::fs::File, String> {
+    let name = &file.name;
+    // Windows cannot open a folder as a file at all, so say what it is first.
+    if std::fs::metadata(&file.path).is_ok_and(|metadata| !metadata.is_file()) {
+        return Err(format!("{name} is not a regular file."));
+    }
+    let opened = std::fs::File::open(&file.path).map_err(|e| format!("Cannot open {name}: {e}"))?;
+    let metadata = opened.metadata().map_err(|e| format!("Cannot read {name}: {e}"))?;
+    if !metadata.is_file() {
+        return Err(format!("{name} is not a regular file."));
+    }
+    if metadata.len() != file.size {
+        return Err(format!("{name} changed after it was chosen; nothing of it was saved."));
+    }
+    Ok(opened)
+}
+
+/// One upload run: places items into phone folders and keeps the tally.
+struct Run<'a> {
+    transfer: Transfer<'a>,
+    recheck: &'a dyn Fn() -> Result<(), String>,
+    total: u64,
+    count: u32,
+    offset: u64,
+    item: u32,
+    uploaded: Vec<serde_json::Value>,
+    folders: Vec<serde_json::Value>,
+    created: usize,
+}
+
+impl Run<'_> {
+    /// Tries `name`, then `name (2)`… in `parent` until `attempt` succeeds.
+    /// Two items with one name get numbers too; shared storage ignores case.
+    fn claim(
+        &self,
+        parent: &str,
+        name: &str,
+        taken: &mut std::collections::HashSet<String>,
+        attempt: &mut dyn FnMut(&str) -> Result<Attempt, String>,
+    ) -> Result<(String, String), String> {
+        for copy in 1..=MAX_NAME_COPIES {
+            let candidate = candidate(name, copy);
+            if !taken.insert(candidate.to_lowercase()) {
+                continue;
+            }
+            let target = format!("{parent}/{candidate}");
+            if let Attempt::Uploaded = attempt(&target)? {
+                return Ok((candidate, target));
+            }
+        }
+        Err(format!("Too many items named {name} already exist in this folder."))
+    }
+
+    fn file(&mut self, parent: &str, file: &LocalFile, taken: &mut std::collections::HashSet<String>) -> Result<(), String> {
+        self.item += 1;
+        let (item, count, total, offset) = (self.item, self.count, self.total, self.offset);
+        self.transfer.progress("transferring", offset, total, item, count)?;
+        (self.recheck)()?;
+        let mut opened = open_local(file)?;
+        let transfer = &self.transfer;
+        let progress = |stage, sent: u64| transfer.progress(stage, offset.saturating_add(sent), total, item, count);
+        let (name, path) = self.claim(parent, &file.name, taken, &mut |target| {
+            let attempt = transfer.put(&mut opened, file.size, file.mtime, target, &file.name, &progress)?;
+            if let Attempt::NameTaken = attempt {
+                // The daemon refused before reading any bytes, or after
+                // them; either way start the file over.
+                use std::io::Seek;
+                opened.rewind().map_err(|e| format!("Cannot read {}: {e}", file.name))?;
+            }
+            Ok(attempt)
+        })?;
+        self.offset = self.offset.saturating_add(file.size);
+        self.uploaded.push(serde_json::json!({ "name": name, "path": path, "size": file.size }));
+        Ok(())
+    }
+
+    /// Creates `folder` in `parent`, numbered when its name is taken, then
+    /// everything in it. `top` marks a picked or dropped folder.
+    fn folder(&mut self, parent: &str, folder: &LocalFolder, taken: &mut std::collections::HashSet<String>, top: bool) -> Result<(), String> {
+        self.transfer.progress("transferring", self.offset, self.total, self.item.max(1), self.count.max(1))?;
+        (self.recheck)()?;
+        let transfer = &self.transfer;
+        // Inside a folder this upload created, a taken name can only be another
+        // item from the same computer folder whose name differs only in case;
+        // it gets a number like any other.
+        let (name, path) = self.claim(parent, &folder.name, taken, &mut |target| transfer.mkdir(target, &folder.name))?;
+        self.created += 1;
+        if top {
+            self.folders.push(serde_json::json!({ "name": name, "path": path }));
+        }
+        let mut inside = std::collections::HashSet::new();
+        for child in &folder.folders {
+            self.folder(&path, child, &mut inside, false)?;
+        }
+        for file in &folder.files {
+            self.file(&path, file, &mut inside)?;
+        }
+        Ok(())
+    }
+}
+
+/// Uploads `paths` (files and folders) into the phone folder `plan.folder`,
+/// in order. The first failure stops the run; what was already uploaded
+/// stays, and the error says how much that was.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_upload(
     plan: &crate::scan_store::UploadPlan,
-    files: &[PathBuf],
+    paths: &[PathBuf],
     binding: &SessionBinding,
     upload_id: &str,
     cancelled: &AtomicBool,
@@ -254,61 +480,64 @@ pub(crate) fn run_upload(
     if binding.read_only {
         return Err("Upload is unavailable in read-only root sessions; scan in normal mode instead.".into());
     }
-    if files.is_empty() || files.len() > MAX_UPLOAD_FILES {
-        return Err(format!("Choose between 1 and {MAX_UPLOAD_FILES} files to upload."));
+    if paths.is_empty() || paths.len() > MAX_UPLOAD_FILES {
+        return Err(format!("Choose between 1 and {MAX_UPLOAD_FILES} items to upload."));
     }
-    // Every file is checked before the first byte moves.
-    let mut sources = files.iter().map(|path| open_source(path)).collect::<Result<Vec<_>, _>>()?;
-    let count = sources.len() as u32;
-    let total = sources.iter().fold(0_u64, |sum, source| sum.saturating_add(source.size));
-    let transfer = Transfer { binding, upload_id, cancelled, progress_pending, send };
     let folder = plan.folder.trim_end_matches('/');
-    let mut uploaded: Vec<serde_json::Value> = Vec::new();
-    let mut offset = 0_u64;
+    // Every file and folder is measured before the first byte moves.
+    let (items, totals) = read_items(paths)?;
+    if totals.files == 0 && totals.folders == 0 {
+        return Err("There is nothing to upload.".into());
+    }
+    // Room for the numbered name " (99)" and "PUT <size> <mtime> " on the
+    // longest path; the phone also limits how deep a path goes.
+    let folder_depth = folder.split('/').filter(|part| !part.is_empty()).count();
+    if folder.len() + 1 + totals.longest + 5 + "PUT 18446744073709551615 9223372036854775807 ".len() > crate::MAX_COMMAND_BYTES
+        || folder_depth + totals.deepest.max(1) > 64
+    {
+        return Err("A path inside the chosen folder is too long to upload here.".into());
+    }
+    let mut run = Run {
+        transfer: Transfer { binding, upload_id, cancelled, progress_pending, send },
+        recheck,
+        total: totals.bytes,
+        count: totals.files as u32,
+        offset: 0,
+        item: 0,
+        uploaded: Vec::new(),
+        folders: Vec::new(),
+        created: 0,
+    };
     let mut taken = std::collections::HashSet::new();
-    for (index, source) in sources.iter_mut().enumerate() {
-        let item = index as u32 + 1;
-        let step = (|| {
-            transfer.progress("transferring", offset, total, item, count)?;
-            recheck()?;
-            for copy in 1..=MAX_NAME_COPIES {
-                let name = candidate(&source.name, copy);
-                // Two picked files with one name: the second gets a number.
-                // Shared storage ignores case, so compare without it.
-                if !taken.insert(name.to_lowercase()) {
-                    continue;
-                }
-                let target = format!("{folder}/{name}");
-                let progress = |stage, sent: u64| transfer.progress(stage, offset.saturating_add(sent), total, item, count);
-                match transfer.put(&mut source.file, source.size, source.mtime, &target, &source.name, &progress)? {
-                    Attempt::Uploaded => return Ok((name, target)),
-                    Attempt::NameTaken => {
-                        // The daemon refused before reading any bytes, or
-                        // after them; either way start the file over.
-                        use std::io::Seek;
-                        source.file.rewind().map_err(|e| format!("Cannot read {}: {e}", source.name))?;
-                    }
-                }
+    for item in &items {
+        let step = match item {
+            Item::File(file) => run.file(folder, file, &mut taken),
+            Item::Folder(local) => run.folder(folder, local, &mut taken, true),
+        };
+        if let Err(error) = step {
+            if run.uploaded.is_empty() && run.created == 0 {
+                return Err(error);
             }
-            Err(format!("Too many files named {} already exist in this folder.", source.name))
-        })();
-        match step {
-            Ok((name, path)) => {
-                offset = offset.saturating_add(source.size);
-                uploaded.push(serde_json::json!({ "name": name, "path": path, "size": source.size }));
-            }
-            Err(error) if uploaded.is_empty() => return Err(error),
-            Err(error) => {
-                return Err(format!("Uploaded {} of {count} files, then stopped: {error}", uploaded.len()));
-            }
+            let done = match (run.uploaded.len(), run.created) {
+                (files, 0) => format!("Uploaded {files} of {} files", run.count),
+                (files, folders) => format!(
+                    "Uploaded {files} of {} files and created {folders} folder{}",
+                    run.count,
+                    if folders == 1 { "" } else { "s" },
+                ),
+            };
+            return Err(format!("{done}, then stopped: {error}"));
         }
     }
     Ok(serde_json::json!({
         "status": "uploaded",
         "folder": folder,
-        "count": count,
-        "size": total,
-        "files": uploaded,
+        "count": run.count,
+        "size": run.total,
+        "files": run.uploaded,
+        "folders": run.folders,
+        "created_folders": run.created,
+        "skipped": totals.skipped,
     })
     .to_string())
 }
@@ -329,10 +558,12 @@ mod tests {
     }
 
     /// A fake daemon over one folder: refuses existing names like the real
-    /// one and records each upload's target and bytes.
+    /// one (ignoring case, like shared storage) and records each upload's
+    /// target and bytes, and each folder it creates.
     struct Phone {
         address: std::net::SocketAddr,
         files: Arc<Mutex<std::collections::BTreeMap<String, Vec<u8>>>>,
+        folders: Arc<Mutex<std::collections::BTreeSet<String>>>,
         refuse: Option<&'static str>,
     }
 
@@ -342,6 +573,15 @@ mod tests {
             let address = listener.local_addr().unwrap();
             let files = Arc::new(Mutex::new(existing.iter().map(|name| (format!("/sdcard/Download/{name}"), b"old".to_vec())).collect::<std::collections::BTreeMap<_, _>>()));
             let shared = files.clone();
+            let folders = Arc::new(Mutex::new(std::collections::BTreeSet::from(["/sdcard/Download".to_string()])));
+            let made = folders.clone();
+            let taken = move |target: &str, files: &std::collections::BTreeMap<String, Vec<u8>>, folders: &std::collections::BTreeSet<String>| {
+                let target = target.to_lowercase();
+                files.keys().chain(folders.iter()).any(|path| path.to_lowercase() == target)
+            };
+            let parent_exists = |target: &str, folders: &std::collections::BTreeSet<String>| {
+                folders.contains(&target[..target.rfind('/').unwrap()])
+            };
             std::thread::spawn(move || {
                 for stream in listener.incoming() {
                     let Ok(mut stream) = stream else { return };
@@ -350,6 +590,19 @@ mod tests {
                     let mut command = String::new();
                     reader.read_line(&mut auth).unwrap();
                     reader.read_line(&mut command).unwrap();
+                    if let Some(target) = command.trim_end().strip_prefix("MKDIR ") {
+                        let files = shared.lock().unwrap();
+                        let mut folders = made.lock().unwrap();
+                        if taken(target, &files, &folders) {
+                            writeln!(stream, "{{\"status\":\"error\",\"code\":\"exists\",\"message\":\"exists\"}}").unwrap();
+                        } else if !parent_exists(target, &folders) {
+                            writeln!(stream, "{{\"status\":\"error\",\"code\":\"folder_unavailable\",\"message\":\"no\"}}").unwrap();
+                        } else {
+                            folders.insert(target.to_string());
+                            writeln!(stream, "{{\"status\":\"ok\"}}").unwrap();
+                        }
+                        continue;
+                    }
                     let rest = command.trim_end().strip_prefix("PUT ").unwrap();
                     let (size, rest) = rest.split_once(' ').unwrap();
                     let (mtime, target) = rest.split_once(' ').unwrap();
@@ -359,7 +612,11 @@ mod tests {
                         writeln!(stream, "{{\"status\":\"error\",\"code\":\"{code}\",\"message\":\"refused\"}}").unwrap();
                         continue;
                     }
-                    if shared.lock().unwrap().contains_key(target) {
+                    if !parent_exists(target, &made.lock().unwrap()) {
+                        writeln!(stream, "{{\"status\":\"error\",\"code\":\"folder_unavailable\",\"message\":\"no\"}}").unwrap();
+                        continue;
+                    }
+                    if taken(target, &shared.lock().unwrap(), &made.lock().unwrap()) {
                         writeln!(stream, "{{\"status\":\"error\",\"code\":\"exists\",\"message\":\"exists\"}}").unwrap();
                         continue;
                     }
@@ -374,7 +631,7 @@ mod tests {
                     writeln!(stream, "{{\"status\":\"ok\",\"size\":{size}}}").unwrap();
                 }
             });
-            Phone { address, files, refuse }
+            Phone { address, files, folders, refuse }
         }
 
         fn binding(&self) -> SessionBinding {
@@ -462,10 +719,108 @@ mod tests {
         assert_eq!(candidate("archive", 4), "archive (4)");
         let long = format!("{}.jpg", "n".repeat(251));
         assert_eq!(candidate(&long, 12).len(), MAX_NAME_BYTES);
+        // A name the phone cannot take anywhere inside a picked folder stops
+        // the upload before any folder is created.
         let local = temp_dir("folder");
+        std::fs::write(local.join("fine.txt"), b"x").unwrap();
+        std::fs::write(local.join(".socketsweep-upload-1.part"), b"x").unwrap();
         let phone = Phone::start(&[], None, None);
         let error = upload(&phone, std::slice::from_ref(&local), "upload-folder", &AtomicBool::new(false)).unwrap_err();
-        assert!(error.ends_with("is not a regular file."), "{error}");
+        assert!(error.ends_with("is a name SocketSweep reserves for partial uploads."), "{error}");
+        assert_eq!(phone.folders.lock().unwrap().len(), 1);
+        assert!(phone.files.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(local);
+    }
+
+    fn upload_with(phone: &Phone, paths: &[PathBuf], recheck: &dyn Fn() -> Result<(), String>) -> Result<serde_json::Value, String> {
+        let pending = AtomicBool::new(false);
+        let sink = |_progress: ExportProgress| Ok(());
+        run_upload(&plan(), paths, &phone.binding(), "upload-tree", &AtomicBool::new(false), &pending, &sink, recheck)
+            .map(|result| serde_json::from_str(&result).unwrap())
+    }
+
+    #[test]
+    fn a_folder_is_copied_whole_into_a_new_folder() {
+        let local = temp_dir("tree");
+        let trip = local.join("Trip");
+        std::fs::create_dir_all(trip.join("day 1")).unwrap();
+        std::fs::create_dir_all(trip.join("empty")).unwrap();
+        std::fs::write(trip.join("a.jpg"), b"aaa").unwrap();
+        std::fs::write(trip.join("day 1").join("b.jpg"), b"bbbb").unwrap();
+        std::fs::write(trip.join(".DS_Store"), b"junk").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(local.join("elsewhere"), trip.join("link")).unwrap();
+        let notes = local.join("notes.txt");
+        std::fs::write(&notes, b"n").unwrap();
+        // A folder named Trip is already there (in another case): the upload
+        // makes "Trip (2)" and never writes into the existing one.
+        let phone = Phone::start(&[], None, None);
+        phone.folders.lock().unwrap().insert("/sdcard/Download/TRIP".into());
+        let result = upload_with(&phone, &[trip.clone(), notes], &|| Ok(())).unwrap();
+        assert_eq!(result["count"], 3);
+        assert_eq!(result["size"], 8);
+        assert_eq!(result["created_folders"], 3);
+        assert_eq!(result["skipped"], if cfg!(unix) { 1 } else { 0 });
+        assert_eq!(result["folders"], serde_json::json!([{ "name": "Trip (2)", "path": "/sdcard/Download/Trip (2)" }]));
+        let files = phone.files.lock().unwrap();
+        assert_eq!(files.keys().collect::<Vec<_>>(), [
+            "/sdcard/Download/Trip (2)/a.jpg",
+            "/sdcard/Download/Trip (2)/day 1/b.jpg",
+            "/sdcard/Download/notes.txt",
+        ]);
+        assert_eq!(files["/sdcard/Download/Trip (2)/day 1/b.jpg"], b"bbbb");
+        assert!(phone.folders.lock().unwrap().contains("/sdcard/Download/Trip (2)/empty"));
+        let _ = std::fs::remove_dir_all(local);
+    }
+
+    #[test]
+    fn folders_that_are_too_deep_or_too_full_are_refused_before_any_transfer() {
+        let local = temp_dir("deep");
+        let mut deep = local.join("deep");
+        for level in 0..MAX_UPLOAD_DEPTH {
+            deep = deep.join(format!("{level}"));
+        }
+        std::fs::create_dir_all(&deep).unwrap();
+        let phone = Phone::start(&[], None, None);
+        let error = upload_with(&phone, &[local.join("deep")], &|| Ok(())).unwrap_err();
+        assert!(error.contains("nested too deeply"), "{error}");
+        let many = local.join("many");
+        std::fs::create_dir(&many).unwrap();
+        for index in 0..=MAX_UPLOAD_FILES {
+            std::fs::write(many.join(format!("{index}")), b"").unwrap();
+        }
+        let error = upload_with(&phone, &[many], &|| Ok(())).unwrap_err();
+        assert_eq!(error, format!("Choose at most {MAX_UPLOAD_FILES} files to upload at once."));
+        let empty = local.join("nothing");
+        std::fs::create_dir(&empty).unwrap();
+        std::fs::write(empty.join(".DS_Store"), b"").unwrap();
+        // An empty folder is still a folder to create.
+        assert_eq!(upload_with(&phone, &[empty], &|| Ok(())).unwrap()["created_folders"], 1);
+        assert!(phone.files.lock().unwrap().is_empty());
+        assert_eq!(phone.folders.lock().unwrap().len(), 2);
+        let _ = std::fs::remove_dir_all(local);
+    }
+
+    #[test]
+    fn a_file_that_changes_after_it_was_measured_stops_the_run() {
+        let local = temp_dir("changed");
+        let folder = local.join("set");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("1.txt"), b"one").unwrap();
+        std::fs::write(folder.join("2.txt"), b"two").unwrap();
+        let phone = Phone::start(&[], None, None);
+        let checks = std::sync::atomic::AtomicUsize::new(0);
+        let second = folder.join("2.txt");
+        let recheck = || {
+            // Checks run before the folder, then before each file.
+            if checks.fetch_add(1, Ordering::SeqCst) == 2 {
+                std::fs::write(&second, b"longer now").unwrap();
+            }
+            Ok(())
+        };
+        let error = upload_with(&phone, &[folder], &recheck).unwrap_err();
+        assert_eq!(error, "Uploaded 1 of 2 files and created 1 folder, then stopped: 2.txt changed after it was chosen; nothing of it was saved.");
+        assert_eq!(phone.files.lock().unwrap().keys().collect::<Vec<_>>(), ["/sdcard/Download/set/1.txt"]);
         let _ = std::fs::remove_dir_all(local);
     }
 }

@@ -70,7 +70,8 @@ next connection cleans it up. See [daemon sessions](docs/daemon-sessions.md).
 
 - **Storage map and folders:** click a block or folder to drill in. Hover a
   row to delete it, [save it to the computer](docs/file-transfer.md), or
-  [upload](docs/upload.md) files into a folder.
+  [upload](docs/upload.md) files and whole folders into it. Dragging them
+  onto a folder works too.
 - **[Largest files](docs/largest-files.md)** and
   **[file types](docs/file-types.md)** across the whole scan.
 - **[Search](docs/search.md)** the whole scan or one folder. Selected results

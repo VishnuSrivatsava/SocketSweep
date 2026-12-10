@@ -17,6 +17,13 @@
 // that refuses an existing name. Every failure, including the host closing
 // the connection (Cancel), removes the staging file. An existing file is
 // never opened for writing, replaced or truncated.
+//
+// MKDIR <absolute-path-under-scan-root>
+//   → {"status":"ok"}\n               a new, empty folder was created
+// Its parent is reached the same way, and the name must be free: an existing
+// folder is refused with "exists", never reused, so a folder upload only ever
+// writes into folders it created itself. Advertised by PING as
+// "upload_folders":true.
 
 #include <cerrno>
 #include <cstdint>
@@ -171,6 +178,42 @@ inline bool write_all(int fd, const char* p, size_t left) {
     return true;
 }
 
+// Checks `target` and walks `walk` to its parent folder, one component at a
+// time from the pinned scan root with O_NOFOLLOW. `name` is the last
+// component. On failure the reply is already sent.
+inline bool reach_parent(int fd, const std::string& target, safe_delete::Walk& walk,
+                         safe_delete::Result& result, std::string& name) {
+    using file_read::send_error;
+    if (g_scan_root.fd.get() < 0) {
+        send_error(fd, "no_scan_root", "No completed scan to upload into");
+        return false;
+    }
+    if (!g_scan_root.unchanged()) {
+        send_error(fd, "scan_root_changed", "Scan root changed; rescan before uploading");
+        return false;
+    }
+    std::vector<std::string> components;
+    if (!file_read::relative_components(g_scan_root.path, target, cfg::MAX_DEPTH, components) ||
+        components.empty()) {
+        send_error(fd, "invalid_path", "Upload target must be strictly inside the scan root");
+        return false;
+    }
+    name = components.back();
+    if (name.size() > MAX_NAME_BYTES || name.rfind(STAGING_PREFIX, 0) == 0) {
+        send_error(fd, "invalid_name", "This file name cannot be used on the phone");
+        return false;
+    }
+    for (size_t i = 0; i + 1 < components.size(); ++i) {
+        struct stat expected{};
+        if (::fstatat(walk.parent(), components[i].c_str(), &expected, AT_SYMLINK_NOFOLLOW) != 0 ||
+            !S_ISDIR(expected.st_mode) || !walk.descend(components[i], expected, result)) {
+            send_error(fd, "folder_unavailable", "The folder is no longer the scanned folder");
+            return false;
+        }
+    }
+    return true;
+}
+
 inline void handle(int fd, const std::string& args) {
     using file_read::send_error;
     const size_t space = args.find(' ');
@@ -189,36 +232,10 @@ inline void handle(int fd, const std::string& args) {
         return;
     }
     const std::string target = args.substr(second + 1);
-    if (g_scan_root.fd.get() < 0) {
-        send_error(fd, "no_scan_root", "No completed scan to upload into");
-        return;
-    }
-    if (!g_scan_root.unchanged()) {
-        send_error(fd, "scan_root_changed", "Scan root changed; rescan before uploading");
-        return;
-    }
-    std::vector<std::string> components;
-    if (!file_read::relative_components(g_scan_root.path, target, cfg::MAX_DEPTH, components) ||
-        components.empty()) {
-        send_error(fd, "invalid_path", "Upload target must be strictly inside the scan root");
-        return;
-    }
-    const std::string& name = components.back();
-    if (name.size() > MAX_NAME_BYTES || name.rfind(STAGING_PREFIX, 0) == 0) {
-        send_error(fd, "invalid_name", "This file name cannot be used on the phone");
-        return;
-    }
-
     safe_delete::Result result;
     safe_delete::Walk walk(g_scan_root);
-    for (size_t i = 0; i + 1 < components.size(); ++i) {
-        struct stat expected{};
-        if (::fstatat(walk.parent(), components[i].c_str(), &expected, AT_SYMLINK_NOFOLLOW) != 0 ||
-            !S_ISDIR(expected.st_mode) || !walk.descend(components[i], expected, result)) {
-            send_error(fd, "folder_unavailable", "The folder is no longer the scanned folder");
-            return;
-        }
-    }
+    std::string name;
+    if (!reach_parent(fd, target, walk, result, name)) return;
     struct stat existing{};
     if (::fstatat(walk.parent(), name.c_str(), &existing, AT_SYMLINK_NOFOLLOW) == 0) {
         send_error(fd, "exists", "A file with this name already exists");
@@ -290,6 +307,32 @@ inline void handle(int fd, const std::string& args) {
     }
     staging.published();
     send_ok(fd, "ok", size, true);
+}
+
+// MKDIR: creates one new folder; an existing name is refused, never reused.
+inline void handle_mkdir(int fd, const std::string& target) {
+    using file_read::send_error;
+    safe_delete::Result result;
+    safe_delete::Walk walk(g_scan_root);
+    std::string name;
+    if (!reach_parent(fd, target, walk, result, name)) return;
+    if (!walk.unchanged(result)) {
+        send_error(fd, "folder_unavailable", "The folder changed; rescan and retry");
+        return;
+    }
+    // mkdirat never follows a link in the last component: any existing entry,
+    // a link included, fails with EEXIST.
+    if (::mkdirat(walk.parent(), name.c_str(), 0770) != 0) {
+        if (errno == EEXIST) {
+            send_error(fd, "exists", "A file or folder with this name already exists");
+        } else if (errno == ENOSPC || errno == EDQUOT) {
+            send_error(fd, "no_space", "Not enough free space on the phone");
+        } else {
+            send_error(fd, "folder_unavailable", "The folder cannot be written");
+        }
+        return;
+    }
+    send_ok(fd, "ok", 0, false);
 }
 
 } // namespace file_write

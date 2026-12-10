@@ -1,4 +1,6 @@
 import type { SearchFolder } from "./searchResults";
+import type { UploadSource } from "./scanIpc";
+import { useUploadDrop } from "./uploadDrop";
 import { AGE_FILTERS, FILE_SORTS, isFiltered, loadFileViewOptions, parseFileViewOptions, saveFileViewOptions } from "./fileViewOptions";
 import type { FileViewOptions } from "./fileViewOptions";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
@@ -37,6 +39,7 @@ export function ResultScreen({
   onExport,
   onExportMany,
   onUpload,
+  onDropMiss,
   onArchive,
   duplicateCheck = null,
   onFindDuplicates,
@@ -51,7 +54,8 @@ export function ResultScreen({
   onNuke: (nodeIds: number | number[], trigger: HTMLButtonElement) => void;
   onExport: (nodeId: number, name: string, size: number) => void;
   onExportMany?: (nodeIds: number[]) => void;
-  onUpload?: (nodeId: number, name: string) => void;
+  onUpload?: (nodeId: number, name: string, source: UploadSource) => void;
+  onDropMiss?: (reason: string) => void;
   onArchive?: (nodeIds: number[], trigger: HTMLButtonElement) => void;
   duplicateCheck?: (DuplicateProgress & { cancelling: boolean }) | null;
   onFindDuplicates?: () => Promise<DuplicatePage | null>;
@@ -71,6 +75,12 @@ export function ResultScreen({
   const [searchVisit, setSearchVisit] = useState(0);
   const [searchReturn, setSearchReturn] = useState<number | null>(null);
   const searchPanel = useRef<HTMLDivElement>(null);
+  // Files and folders dragged in from the computer upload into the folder
+  // row they are dropped on (#292), while the storage map is showing.
+  const treePanel = useRef<HTMLElement>(null);
+  useUploadDrop(treePanel, !busy && !!onUpload,
+    (id, name) => onUpload?.(id, name, "drop"),
+    reason => onDropMiss?.(reason));
   const searchBackButton = useRef<HTMLButtonElement>(null);
   const [mapVisible, setMapVisible] = useState(true);
   const mapPanel = useRef<HTMLDivElement>(null);
@@ -256,7 +266,7 @@ export function ResultScreen({
       </div>
 
       {/* File tree */}
-      <section aria-label="Files and folders" className="glass-card rounded-xl overflow-y-auto px-2 pb-3 min-h-0 min-w-0">
+      <section ref={treePanel} aria-label="Files and folders" className="glass-card rounded-xl overflow-y-auto px-2 pb-3 min-h-0 min-w-0">
         <div className="flex items-center gap-2 px-3 py-2 mb-1">
           <span className="text-xs font-semibold text-zinc-500 uppercase tracking-wider flex-1">Files and folders</span>
           <label htmlFor={sortId} className="sr-only">Sort files by</label>

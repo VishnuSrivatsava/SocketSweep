@@ -1161,12 +1161,107 @@ async fn export_files(
     )
 }
 
-/// Uploads files the user picks on the computer into a scanned phone folder
-/// (#204). Like an export, Rust owns the picker and the phone path, the
-/// frontend sends only the folder's node ID, and the operation lock is not
-/// held: the phone refuses existing names itself, and the scan is unchanged.
-#[tauri::command(async)]
-async fn upload_files(
+/// What the user last dropped onto the window, kept on the Rust side so the
+/// page can only ever upload what was actually dropped (#292).
+struct DroppedPaths {
+    at: std::time::Instant,
+    paths: Vec<std::path::PathBuf>,
+}
+static LAST_DROP: Mutex<Option<DroppedPaths>> = Mutex::new(None);
+/// A drop the page has not claimed by then is forgotten.
+const DROP_CLAIM_WINDOW: Duration = Duration::from_secs(30);
+
+fn remember_drop(paths: &[std::path::PathBuf]) {
+    if let Ok(mut last) = LAST_DROP.lock() {
+        *last = Some(DroppedPaths { at: std::time::Instant::now(), paths: paths.to_vec() });
+    }
+}
+
+/// Takes the last drop, once. A stale or already-claimed drop is refused.
+fn claim_drop() -> Result<Vec<std::path::PathBuf>, String> {
+    let dropped = LAST_DROP.lock().map_err(|_| "Upload state is unavailable")?.take();
+    match dropped {
+        Some(dropped) if dropped.at.elapsed() <= DROP_CLAIM_WINDOW && !dropped.paths.is_empty() => Ok(dropped.paths),
+        _ => Err("Drop the files onto the folder again.".into()),
+    }
+}
+
+/// Which webview reported a drag position: each counts it differently.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum DragPlatform {
+    Mac,
+    Windows,
+    Linux,
+}
+
+const DRAG_PLATFORM: DragPlatform = if cfg!(target_os = "macos") {
+    DragPlatform::Mac
+} else if cfg!(windows) {
+    DragPlatform::Windows
+} else {
+    DragPlatform::Linux
+};
+
+/// Converts a native drag position into page (CSS) pixels where the platform
+/// allows. Tauri labels every position physical, but only WebView2 (Windows)
+/// sends physical pixels from the page's corner; WebKitGTK (Linux) sends CSS
+/// pixels. WKWebView (macOS) sends points measured from the top of the window
+/// frame, title bar included; the page takes that off itself (see DragPoint).
+fn drag_point_to_page(platform: DragPlatform, x: f64, y: f64, scale: f64) -> (f64, f64) {
+    let scale = if scale > 0.0 { scale } else { 1.0 };
+    match platform {
+        DragPlatform::Windows => (x / scale, y / scale),
+        DragPlatform::Mac | DragPlatform::Linux => (x, y),
+    }
+}
+
+/// A drag over the window in page pixels, so the page can find the folder
+/// row under the pointer. It never carries the dragged paths.
+#[derive(Clone, serde::Serialize)]
+struct DragPoint {
+    kind: &'static str,
+    x: f64,
+    y: f64,
+    /// macOS only: the window's height in CSS pixels, title bar included. The
+    /// page is shorter by the title bar, which is taken off `y`. (tao reports
+    /// the window and its content as the same size, so Rust cannot.)
+    frame_height: Option<f64>,
+}
+
+fn send_drag_point(window: &tauri::Window, drag: &tauri::DragDropEvent) {
+    use tauri::Emitter;
+    let (kind, position) = match drag {
+        tauri::DragDropEvent::Enter { position, .. } => ("enter", Some(position)),
+        tauri::DragDropEvent::Over { position } => ("over", Some(position)),
+        tauri::DragDropEvent::Drop { position, .. } => ("drop", Some(position)),
+        _ => ("leave", None),
+    };
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let (x, y) = position.map_or((0.0, 0.0), |position| drag_point_to_page(DRAG_PLATFORM, position.x, position.y, scale));
+    let frame_height = (DRAG_PLATFORM == DragPlatform::Mac)
+        .then(|| window.inner_size().ok().map(|size| f64::from(size.height) / scale))
+        .flatten();
+    let _ = window.emit(DRAG_POINT_EVENT, DragPoint { kind, x, y, frame_height });
+}
+
+/// The event the page listens to for drags over the window.
+const DRAG_POINT_EVENT: &str = "socketsweep://drag";
+
+/// Where the files of one upload come from.
+enum UploadSource {
+    /// The native picker, for files or for one or more folders.
+    Pick { folders: bool },
+    /// What was just dropped onto the window.
+    Drop,
+}
+
+/// Uploads files and folders from the computer into a scanned phone folder
+/// (#204, #292). Like an export, Rust owns the picker, the dropped paths and
+/// the phone path; the frontend sends only the folder's node ID. The
+/// operation lock is not held: the phone refuses existing names itself, and
+/// the scan is unchanged.
+#[allow(clippy::too_many_arguments)]
+async fn upload_into(
     app: tauri::AppHandle,
     serial: String,
     generation: String,
@@ -1174,9 +1269,15 @@ async fn upload_files(
     node_id: u32,
     upload_id: String,
     on_progress: Channel<ExportProgress>,
+    source: UploadSource,
 ) -> Result<String, String> {
     use tauri_plugin_dialog::DialogExt;
     export::validate_export_id(&upload_id)?;
+    // A drop is claimed first, so a refused upload never leaves it for later.
+    let dropped = match source {
+        UploadSource::Drop => Some(claim_drop()?),
+        UploadSource::Pick { .. } => None,
+    };
     let (plan, binding) = {
         let stores = scan_stores()?;
         let catalog = stores.get(&serial).ok_or(NO_SCAN_FOR_DEVICE)?;
@@ -1209,22 +1310,29 @@ async fn upload_files(
         });
     }
     let _registration = ExportRegistration(upload_id.clone());
-    let dialog_app = app.clone();
-    let picked = tauri::async_runtime::spawn_blocking(move || {
-        dialog_app.dialog().file().set_title("Upload to the phone").blocking_pick_files()
-    })
-    .await
-    .map_err(|e| format!("Cannot open the file dialog: {e}"))?;
-    let Some(picked) = picked else {
-        return Err(upload::CANCELLED.into());
+    let paths = match (source, dropped) {
+        (_, Some(paths)) => paths,
+        (UploadSource::Pick { folders }, None) => {
+            let dialog_app = app.clone();
+            let picked = tauri::async_runtime::spawn_blocking(move || {
+                let dialog = dialog_app.dialog().file().set_title("Upload to the phone");
+                if folders { dialog.blocking_pick_folders() } else { dialog.blocking_pick_files() }
+            })
+            .await
+            .map_err(|e| format!("Cannot open the file dialog: {e}"))?;
+            let Some(picked) = picked else {
+                return Err(upload::CANCELLED.into());
+            };
+            picked
+                .into_iter()
+                .map(|path| path.into_path().map_err(|error| format!("Cannot resolve a chosen file: {error}")))
+                .collect::<Result<Vec<_>, _>>()?
+        }
+        (UploadSource::Drop, None) => unreachable!("a drop is claimed above"),
     };
-    if picked.len() > upload::MAX_UPLOAD_FILES {
+    if paths.len() > upload::MAX_UPLOAD_FILES {
         return Err(format!("Choose at most {} files to upload at once.", upload::MAX_UPLOAD_FILES));
     }
-    let files = picked
-        .into_iter()
-        .map(|path| path.into_path().map_err(|error| format!("Cannot resolve a chosen file: {error}")))
-        .collect::<Result<Vec<_>, _>>()?;
     let recheck = || {
         let current = session_connection(&binding.serial)?;
         export::binding_matches(current.as_ref(), &binding)?;
@@ -1232,7 +1340,7 @@ async fn upload_files(
     };
     let result = upload::run_upload(
         &plan,
-        &files,
+        &paths,
         &binding,
         &upload_id,
         &cancelled,
@@ -1249,6 +1357,36 @@ async fn upload_files(
     } else {
         result
     }
+}
+
+/// Uploads files, or with `folders` whole folders, that the user picks.
+#[tauri::command(async)]
+#[allow(clippy::too_many_arguments)]
+async fn upload_files(
+    app: tauri::AppHandle,
+    serial: String,
+    generation: String,
+    revision: u32,
+    node_id: u32,
+    upload_id: String,
+    folders: bool,
+    on_progress: Channel<ExportProgress>,
+) -> Result<String, String> {
+    upload_into(app, serial, generation, revision, node_id, upload_id, on_progress, UploadSource::Pick { folders }).await
+}
+
+/// Uploads what the user just dropped onto the window into a scanned folder.
+#[tauri::command(async)]
+async fn upload_dropped(
+    app: tauri::AppHandle,
+    serial: String,
+    generation: String,
+    revision: u32,
+    node_id: u32,
+    upload_id: String,
+    on_progress: Channel<ExportProgress>,
+) -> Result<String, String> {
+    upload_into(app, serial, generation, revision, node_id, upload_id, on_progress, UploadSource::Drop).await
 }
 
 /// Saves the selected files into a folder the user picks, checks each copy
@@ -1540,6 +1678,14 @@ pub fn run() {
         }
     });
     builder
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::DragDrop(drag) = event {
+                if let tauri::DragDropEvent::Drop { paths, .. } = drag {
+                    remember_drop(paths);
+                }
+                send_drag_point(window, drag);
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             check_adb,
             list_devices,
@@ -1556,6 +1702,7 @@ pub fn run() {
             export_file,
             export_files,
             upload_files,
+            upload_dropped,
             archive_files,
             find_duplicates,
             get_duplicates,
@@ -1599,6 +1746,34 @@ mod tests {
         session::Session::test_session_for(serial, hardware)
     }
 
+
+    #[test]
+    fn drag_points_become_page_pixels_on_each_platform() {
+        assert_eq!(drag_point_to_page(DragPlatform::Windows, 600.0, 300.0, 2.0), (300.0, 150.0));
+        assert_eq!(drag_point_to_page(DragPlatform::Linux, 600.0, 300.0, 2.0), (600.0, 300.0));
+        // macOS points stay as they are; the page takes off the title bar.
+        assert_eq!(drag_point_to_page(DragPlatform::Mac, 476.0, 473.0, 2.0), (476.0, 473.0));
+        assert_eq!(drag_point_to_page(DragPlatform::Windows, 10.0, 20.0, 0.0), (10.0, 20.0));
+    }
+
+    #[test]
+    fn a_drop_is_claimed_once_and_only_while_fresh() {
+        let _globals = TEST_GLOBALS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        assert_eq!(claim_drop().unwrap_err(), "Drop the files onto the folder again.");
+        let dropped = vec![std::path::PathBuf::from("/tmp/a.jpg"), std::path::PathBuf::from("/tmp/Trip")];
+        remember_drop(&dropped);
+        assert_eq!(claim_drop().unwrap(), dropped);
+        assert!(claim_drop().is_err(), "a drop is used once");
+        remember_drop(&dropped);
+        let stale = std::time::Instant::now().checked_sub(DROP_CLAIM_WINDOW + Duration::from_secs(1));
+        if let Some(stale) = stale {
+            LAST_DROP.lock().unwrap().as_mut().unwrap().at = stale;
+            assert!(claim_drop().is_err(), "a stale drop is forgotten");
+        }
+        let _ = LAST_DROP.lock().unwrap().take();
+        remember_drop(&[]);
+        assert!(claim_drop().is_err(), "an empty drop uploads nothing");
+    }
     #[test]
     fn connecting_refuses_a_live_session_and_replaces_a_dead_one() {
         let _operation = TEST_GLOBALS.lock().unwrap();

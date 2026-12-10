@@ -5,7 +5,7 @@ import ts from "typescript";
 
 const source = await readFile(new URL("../src/exportTransfer.ts", import.meta.url), "utf8");
 const { outputText } = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.ESNext } });
-const { parseExportProgress, parseExportResult, parseBulkExportResult, parseUploadResult, classifyExportError } = await import(
+const { parseExportProgress, parseExportResult, parseBulkExportResult, parseUploadResult, classifyExportError, uploadSummary } = await import(
   `data:text/javascript;base64,${Buffer.from(outputText).toString("base64")}`);
 
 const EXPORT_ID = "e-1234";
@@ -110,7 +110,7 @@ test("a bulk save cancelled part-way still reads as a cancellation", () => {
 test("upload results must list each phone file inside the folder, with the total", () => {
   const files = [{ name: "a.jpg", path: "/sdcard/Download/a.jpg", size: 3 }, { name: "a (2).jpg", path: "/sdcard/Download/a (2).jpg", size: 7 }];
   const result = { status: "uploaded", folder: "/sdcard/Download", count: 2, size: 10, files };
-  assert.deepEqual(parseUploadResult(result), { folder: "/sdcard/Download", count: 2, size: 10, files });
+  assert.deepEqual(parseUploadResult(result), { folder: "/sdcard/Download", count: 2, size: 10, files, folders: [], createdFolders: 0, skipped: 0 });
   for (const broken of [
     { ...result, status: "saved" },
     { ...result, count: 3 },
@@ -120,6 +120,45 @@ test("upload results must list each phone file inside the folder, with the total
     { ...result, files: [files[0], { ...files[1], size: -1 }] },
     { ...result, count: 0, size: 0, files: [] },
   ]) assert.throws(() => parseUploadResult(broken), /unexpected result/);
+});
+
+test("a folder upload reports the folders it created and files inside them", () => {
+  const result = {
+    status: "uploaded", folder: "/sdcard/Download", count: 2, size: 7, created_folders: 2, skipped: 1,
+    folders: [{ name: "Trip (2)", path: "/sdcard/Download/Trip (2)" }],
+    files: [
+      { name: "a.jpg", path: "/sdcard/Download/Trip (2)/a.jpg", size: 3 },
+      { name: "b.jpg", path: "/sdcard/Download/Trip (2)/day 1/b.jpg", size: 4 },
+    ],
+  };
+  assert.deepEqual(parseUploadResult(result), {
+    folder: "/sdcard/Download", count: 2, size: 7, createdFolders: 2, skipped: 1,
+    folders: result.folders, files: result.files,
+  });
+  // An empty folder is a result too.
+  assert.equal(parseUploadResult({ ...result, count: 0, size: 0, files: [] }).createdFolders, 2);
+  for (const broken of [
+    { ...result, created_folders: 0 },
+    { ...result, skipped: -1 },
+    { ...result, folders: [{ name: "Trip", path: "/sdcard/DCIM/Trip" }] },
+    { ...result, folders: [{ name: "x/y", path: "/sdcard/Download/x/y" }] },
+    { ...result, folders: "Trip" },
+    { ...result, files: [result.files[0], { ...result.files[1], path: "/sdcard/DCIM/b.jpg" }] },
+    { ...result, files: [result.files[0], { ...result.files[1], path: "/sdcard/Download/../b.jpg" }] },
+  ]) assert.throws(() => parseUploadResult(broken), /unexpected result/);
+});
+
+test("an upload summary names folders and files the way the toast reads", () => {
+  const at = (path, size = 1) => ({ name: path.split("/").at(-1), path: `/sdcard/Download/${path}`, size });
+  const result = (files, folders, createdFolders = folders.length) => ({
+    folder: "/sdcard/Download", count: files.length, size: files.length, files, createdFolders, skipped: 0,
+    folders: folders.map(name => ({ name, path: `/sdcard/Download/${name}` })),
+  });
+  assert.equal(uploadSummary(result([at("a.jpg")], [])), "a.jpg");
+  assert.equal(uploadSummary(result([at("a.jpg"), at("b.jpg")], [])), "2 files");
+  assert.equal(uploadSummary(result([at("Trip (2)/a.jpg"), at("Trip (2)/day/b.jpg")], ["Trip (2)"], 2)), "Trip (2) with 2 files");
+  assert.equal(uploadSummary(result([], ["Empty"])), "Empty, with no files");
+  assert.equal(uploadSummary(result([at("A/x"), at("notes.txt")], ["A", "B"])), "2 folders and notes.txt");
 });
 
 test("a cancelled upload reads as a cancellation, whole or part-way", () => {
