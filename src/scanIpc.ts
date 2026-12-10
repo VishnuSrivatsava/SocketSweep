@@ -14,10 +14,16 @@ import type { AppUsageSort } from "./appUsageSummary";
 import { parseScanComparison } from "./scanComparison";
 import { parseDuplicatePage } from "./duplicateResults";
 import { parseArchiveResult } from "./archiveResult";
+import { parseCleanup } from "./cleanupSummary";
 
 export async function getLargestFiles(scope: Parameters<typeof parseLargestFiles>[1], limit: number) {
   const raw = await invoke<string>("get_largest_files", { serial: scope.serial, generation: scope.generation, revision: scope.revision, limit });
   return parseLargestFiles(raw, scope, limit);
+}
+
+export async function getCleanup(scope: Parameters<typeof parseCleanup>[1]) {
+  const raw = await invoke<string>("get_cleanup", { serial: scope.serial, generation: scope.generation, revision: scope.revision });
+  return parseCleanup(raw, scope);
 }
 
 export async function getSearchResults(
