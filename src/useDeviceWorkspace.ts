@@ -1,13 +1,13 @@
 import { useState, useCallback, useEffect, useRef } from "react";
 import { invoke, Channel } from "@tauri-apps/api/core";
-import { deleteScanNode, deleteScanNodes, getScanNode, exportScanFile, exportScanFiles, uploadScanFiles, cancelExport, findDuplicates, archiveScanFiles, MAX_BULK_DELETE, MAX_BULK_EXPORT } from "./scanIpc";
+import { deleteScanNode, deleteScanNodes, getScanNode, exportScanFile, exportScanFiles, uploadScanFiles, type UploadSource, cancelExport, findDuplicates, archiveScanFiles, MAX_BULK_DELETE, MAX_BULK_EXPORT } from "./scanIpc";
 import { parseDuplicateProgress } from "./duplicateResults";
 import type { DuplicatePage, DuplicateProgress } from "./duplicateResults";
 import { confirmDaemonShutdown, stopDaemon } from "./daemonIpc";
 import { formatBytes } from "./formatBytes";
 import { sameScan } from "./scanView";
 import type { ScanResponse, NodeDetail, ScanScope } from "./scanView";
-import { parseExportProgress, classifyExportError } from "./exportTransfer";
+import { parseExportProgress, classifyExportError, uploadSummary } from "./exportTransfer";
 import type { ExportStage } from "./exportTransfer";
 import { useScanRequest } from "./useScanRequest";
 import type { Toast } from "./ToastContainer";
@@ -325,19 +325,28 @@ export function useDeviceWorkspace(
 
   /** Uploads files picked on the computer into scanned folder `nodeId`. The
    * scan is not changed: the new files show up after a rescan. */
-  const handleUpload = useCallback((nodeId: number, name: string) => runExport(
+  const handleUpload = useCallback((nodeId: number, name: string, source: UploadSource = "files") => runExport(
     { name, size: 0, count: 0, upload: true },
     async (scope, uploadId, onProgress) => {
-      const result = await uploadScanFiles(scope, nodeId, uploadId, onProgress);
+      const result = await uploadScanFiles(scope, nodeId, uploadId, onProgress, source);
+      for (const folder of result.folders) log(`[UPLOAD] Created ${folder.path}`);
       for (const file of result.files) log(`[UPLOAD] Saved ${file.path} — ${formatBytes(file.size)}`);
-      const what = result.count === 1 ? result.files[0].name : `${result.count.toLocaleString("en-US")} files`;
+      const what = uploadSummary(result);
+      const one = result.count + result.folders.length === 1;
       return {
-        toast: `Uploaded ${what} (${formatBytes(result.size)}) to ${name}. Rescan to see ${result.count === 1 ? "it" : "them"} here.`,
-        log: `[UPLOAD] Uploaded ${result.count} file${result.count === 1 ? "" : "s"} to ${result.folder}`,
-        caveat: null,
+        toast: `Uploaded ${what} (${formatBytes(result.size)}) to ${name}. Rescan to see ${one ? "it" : "them"} here.`,
+        log: `[UPLOAD] Uploaded ${result.count} file${result.count === 1 ? "" : "s"}`
+          + (result.createdFolders > 0 ? ` in ${result.createdFolders} new folder${result.createdFolders === 1 ? "" : "s"}` : "")
+          + ` to ${result.folder}`,
+        caveat: result.skipped > 0
+          ? `${result.skipped.toLocaleString("en-US")} link${result.skipped === 1 ? "" : "s"} or special file${result.skipped === 1 ? "" : "s"} inside the folder ${result.skipped === 1 ? "was" : "were"} not copied.`
+          : null,
       };
     },
   ), [runExport, log]);
+
+  /** A drop that cannot become an upload says why. */
+  const handleDropMiss = useCallback((reason: string) => toast(reason, "info"), [toast]);
 
   /** Saves every selected file into one folder chosen in the native picker. */
   const handleExportMany = useCallback((nodeIds: number[]) => {
@@ -520,7 +529,7 @@ export function useDeviceWorkspace(
   return {
     phase, statusText, scanData, busy, status, scanProgress, cancelScan, cancelling,
     confirmDelete, handleRescan, handleDisconnect, handleNuke, handleArchive, executeDelete, cancelDelete,
-    exportState, exportCancelling, handleExport, handleExportMany, handleUpload, handleCancelExport,
+    exportState, exportCancelling, handleExport, handleExportMany, handleUpload, handleDropMiss, handleCancelExport,
     duplicateCheck, handleFindDuplicates, handleCancelDuplicates, executeArchive,
   };
 }

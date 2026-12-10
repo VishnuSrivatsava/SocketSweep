@@ -112,13 +112,19 @@ export async function exportScanFiles(
   return parseBulkExportResult(JSON.parse(raw), nodeIds.length);
 }
 
-/** Uploads files the backend asks the user for into scanned folder `nodeId`. */
+/** Where an upload's files come from: the picker for files or for folders,
+ *  or what was just dropped onto the window. The backend owns the paths. */
+export type UploadSource = "files" | "folder" | "drop";
+
+/** Uploads into scanned folder `nodeId` the files the backend asks the user
+ *  for, or the files and folders just dropped onto it. */
 export async function uploadScanFiles(
-  scope: ScanScope, nodeId: number, uploadId: string, onProgress: Channel<unknown>,
+  scope: ScanScope, nodeId: number, uploadId: string, onProgress: Channel<unknown>, source: UploadSource = "files",
 ) {
-  const raw = await invoke<string>("upload_files", {
-    serial: scope.serial, generation: scope.generation, revision: scope.revision, nodeId, uploadId, onProgress,
-  });
+  const args = { serial: scope.serial, generation: scope.generation, revision: scope.revision, nodeId, uploadId, onProgress };
+  const raw = source === "drop"
+    ? await invoke<string>("upload_dropped", args)
+    : await invoke<string>("upload_files", { ...args, folders: source === "folder" });
   return parseUploadResult(JSON.parse(raw));
 }
 

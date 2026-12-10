@@ -552,7 +552,7 @@ static void handle_client(int fd) {
     }
 
     if (cmd == "PING") {
-        out.write("{\"status\":\"ok\",\"message\":\"pong\",\"protocol_version\":6,\"scan_stream_version\":2,\"scan_directory_errors\":true,\"uid\":");
+        out.write("{\"status\":\"ok\",\"message\":\"pong\",\"protocol_version\":6,\"scan_stream_version\":2,\"scan_directory_errors\":true,\"upload_folders\":true,\"uid\":");
         out.write(std::to_string(::geteuid()));
         out.write(",\"read_only\":");
         out.write(g_read_only ? "true" : "false");
@@ -624,6 +624,17 @@ static void handle_client(int fd) {
             return;
         }
         file_write::handle(fd, cmd.substr(4));
+        return;
+    }
+    else if (cmd.rfind("MKDIR ", 0) == 0) {
+        // Folder upload: creates one new folder under the scan root. Never
+        // in root read-only sessions, like PUT.
+        if (g_read_only) {
+            out.write("{\"status\":\"error\",\"code\":\"upload_disabled\","
+                      "\"message\":\"Upload is unavailable in read-only sessions\"}\n");
+            return;
+        }
+        file_write::handle_mkdir(fd, cmd.substr(6));
         return;
     }
     else if (cmd.rfind("HASH ", 0) == 0) {

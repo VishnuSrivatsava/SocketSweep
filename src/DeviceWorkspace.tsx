@@ -48,6 +48,7 @@ export function DeviceWorkspace({ spec, label, active, pushToast, addLog, onEnde
           onExport={workspace.handleExport}
           onExportMany={workspace.handleExportMany}
           onUpload={workspace.handleUpload}
+          onDropMiss={workspace.handleDropMiss}
           onArchive={workspace.handleArchive}
           duplicateCheck={workspace.duplicateCheck}
           onFindDuplicates={workspace.handleFindDuplicates}

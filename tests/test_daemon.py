@@ -280,6 +280,36 @@ class DaemonTests(DaemonHarness):
         self.assertEqual(first["code"], "folder_unavailable")
         self.assertEqual(list(outside.iterdir()), [])
 
+    def test_mkdir_creates_only_new_folders_inside_the_scan(self):
+        self.assertTrue(self.request("PING")["upload_folders"])
+        outside = Path(self.files.name) / "outside"
+        outside.mkdir()
+        self.assertEqual(self.request(f"MKDIR {self.root}/early")["code"], "no_scan_root")
+        (self.root / "keep").mkdir()
+        (self.root / "file.txt").write_bytes(b"x")
+        (self.root / "link").symlink_to(outside)
+        self.scan()
+        self.assertEqual(self.request(f"MKDIR {self.root}/Photos"), {"status": "ok"})
+        self.assertTrue((self.root / "Photos").is_dir())
+        # Nested folders work once their parent exists, and files go in them.
+        self.assertEqual(self.request(f"MKDIR {self.root}/Photos/2024")["status"], "ok")
+        first, final = self.put_request(self.root / "Photos" / "2024" / "a.jpg", b"jpeg")
+        self.assertEqual((first["status"], final["status"]), ("ready", "ok"))
+        for target, code in [(self.root / "Photos", "exists"),
+                             (self.root / "keep", "exists"),
+                             (self.root / "file.txt", "exists"),
+                             (self.root / "link", "exists"),
+                             (self.root / "missing" / "x", "folder_unavailable"),
+                             (self.root / "link" / "x", "folder_unavailable"),
+                             (outside / "x", "invalid_path"),
+                             (f"{self.root}/../outside/x", "invalid_path"),
+                             (self.root, "invalid_path"),
+                             (self.root / ".socketsweep-upload-x", "invalid_name"),
+                             (self.root / ("n" * 256), "invalid_name")]:
+            self.assertEqual(self.request(f"MKDIR {target}").get("code"), code, target)
+        self.assertEqual(list(outside.iterdir()), [])
+        self.assertEqual(sorted(p.name for p in self.root.iterdir()), ["Photos", "file.txt", "keep", "link"])
+
     def test_put_rejects_bad_sizes_and_needs_a_scan(self):
         first, _ = self.put_request(self.root / "x.txt", b"x")
         self.assertEqual(first["code"], "no_scan_root")
@@ -588,6 +618,11 @@ class ReadOnlyDaemonTests(DaemonHarness):
         first, _ = self.put_request(self.root / "x.txt", b"x")
         self.assertEqual(first["code"], "upload_disabled")
         self.assertFalse((self.root / "x.txt").exists())
+
+    def test_mkdir_refuses_read_only_sessions(self):
+        self.scan()
+        self.assertEqual(self.request(f"MKDIR {self.root}/new")["code"], "upload_disabled")
+        self.assertFalse((self.root / "new").exists())
 
     def test_hash_refuses_read_only_sessions(self):
         target = self.root / "keep"

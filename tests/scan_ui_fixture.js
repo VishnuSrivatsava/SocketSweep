@@ -17,6 +17,7 @@
   let holdDetail = false;
   let releaseExport = null;
   let releaseUpload = null;
+  const eventListeners = [];
   let releaseArchive = null;
   let duplicateSet = null;
   let releaseDuplicates = null;
@@ -133,6 +134,14 @@
       next_cursor: offset + children.length < all.length ? { direction: "next", node_id: children.at(-1).id } : null,
     };
   };
+  // Rust sends native drags to the page as page-pixel points; dragEvent plays one.
+  const dragEvent = (kind, point = { x: 0, y: 0 }, frameHeight = null) => {
+    const event = "socketsweep://drag";
+    for (const listener of eventListeners.filter(entry => entry.event === event)) {
+      registeredCallbacks.get(listener.handler)?.({ event, id: listener.id, payload: { kind, ...point, frame_height: frameHeight } });
+    }
+  };
+  window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => {} };
   window.__TAURI_INTERNALS__ = {
     transformCallback: callback => {
       registeredCallbacks.set(++callbacks, callback);
@@ -140,9 +149,16 @@
     },
     unregisterCallback: id => registeredCallbacks.delete(id),
     invoke: async (command, args = {}) => {
+      // The page listens for native drag and drop events. Listening is not an
+      // app command, so it stays out of the recorded calls.
+      if (command === "plugin:event|listen") {
+        eventListeners.push({ id: eventListeners.length + 1, event: args.event, handler: args.handler });
+        return eventListeners.length;
+      }
+      if (command === "plugin:event|unlisten") return null;
       calls.push({ command, args });
       // Every scan-scoped command must name the phone this window connected.
-      if (["delete_item", "delete_items", "export_file", "export_files", "upload_files", "get_scan_view", "get_scan_node", "get_largest_files", "get_file_types",
+      if (["delete_item", "delete_items", "export_file", "export_files", "upload_files", "upload_dropped", "get_scan_view", "get_scan_node", "get_largest_files", "get_file_types",
         "get_app_usage", "get_search_results", "get_scan_comparison", "get_cleanup"].includes(command)) {
         check(args.serial === activeDevice, `${command} targeted ${args.serial}, not the connected ${activeDevice}`);
       }
@@ -369,7 +385,18 @@
         return JSON.stringify({ status: "saved", folder: "/Users/fixture/Saved", count: files.length, size, caveat: null,
           files: files.map(file => ({ name: file.name, path: `/Users/fixture/Saved/${file.name}`, size: file.size, sha256: "a".repeat(64) })) });
       }
+      if (command === "upload_dropped" || (command === "upload_files" && args.folders === true)) {
+        check(!("path" in args) && !("paths" in args) && !("files" in args) && !("folder" in args), "Frontend passed an upload path");
+        check(Number.isInteger(args.nodeId) && args.revision === revision && !readOnly && typeof args.uploadId === "string", "Unsafe mock upload");
+        check(command === "upload_files" || !("folders" in args), "A drop chose a picker");
+        const folder = detail(args.nodeId).path;
+        const top = command === "upload_dropped" ? "Dropped" : "Trip";
+        return JSON.stringify({ status: "uploaded", folder, count: 2, size: 10, created_folders: 2, skipped: 1,
+          folders: [{ name: top, path: `${folder}/${top}` }],
+          files: [{ name: "a.jpg", path: `${folder}/${top}/a.jpg`, size: 3 }, { name: "b.jpg", path: `${folder}/${top}/day/b.jpg`, size: 7 }] });
+      }
       if (command === "upload_files") {
+        check(args.folders === false, "A files upload asked for folders");
         check(!("path" in args) && !("paths" in args) && !("files" in args) && !("folder" in args), "Frontend passed an upload path");
         check(Number.isInteger(args.nodeId) && args.revision === revision && !readOnly && typeof args.uploadId === "string", "Unsafe mock upload");
         const folder = detail(args.nodeId).path;
@@ -432,7 +459,7 @@
   };
   const waitFor = async (predicate, message, timeout = 3000) => {
     const end = Date.now() + timeout;
-    while (!predicate()) { if (Date.now() > end) throw Error(message); await pause(20); }
+    while (!predicate()) { if (Date.now() > end) throw Error(typeof message === "function" ? message() : message); await pause(20); }
   };
   const button = text => [...document.querySelectorAll("button:not([hidden] *)")].find(item => item.textContent.trim() === text && !item.disabled);
   const rows = () => [...document.querySelectorAll(".file-row")];
@@ -1815,6 +1842,53 @@
       && document.querySelector("#toast-container").textContent.includes("Uploaded 2 files (10 B) to large-folder. Rescan to see them here."),
       "Upload result missing");
     check(calls.filter(call => call.command === "upload_files").length === 1, "Upload was not one request");
+    // Upload folder: the same request, asking the backend for a folder picker.
+    const folderTrigger = document.querySelector('[aria-label="Upload a folder into large-folder"]');
+    check(folderTrigger, "Folder rows offer no Upload folder action");
+    // With all four actions showing, the date and size bar step aside and the
+    // folder's name keeps readable room.
+    folderTrigger.focus();
+    const actionRow = folderTrigger.closest(".file-row");
+    check([...actionRow.querySelectorAll(".row-detail")].every(detail => getComputedStyle(detail).display === "none"),
+      "Row details stayed beside the actions");
+    check(actionRow.querySelector(".truncate").getBoundingClientRect().width >= 60, "Row actions squeezed the folder name");
+    folderTrigger.click();
+    await waitFor(() => document.querySelector("#toast-container").textContent.includes(
+      "Uploaded Trip with 2 files (10 B) to large-folder. Rescan to see them here."), "Folder upload result missing");
+    await waitFor(() => document.querySelector("#toast-container").textContent.includes(
+      "1 link or special file inside the folder was not copied."), "Skipped links were not reported");
+    // Drag and drop: hovering a folder marks it; dropping uploads into it.
+    const dropFolder = document.querySelector('[data-upload-name="large-folder"]');
+    check(dropFolder, "The upload folder row is not a drop target");
+    // The pointer can only be over a row on screen, so bring it there first.
+    const at = element => {
+      element.scrollIntoView({ block: "center" });
+      const box = element.getBoundingClientRect();
+      return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+    };
+    await waitFor(() => eventListeners.some(entry => entry.event === "socketsweep://drag"), "Nothing listens for drops");
+    dragEvent("enter", at(dropFolder));
+    check(dropFolder.classList.contains("drop-target"), "Dragging over a folder does not mark it");
+    dragEvent("leave");
+    check(!document.querySelector(".drop-target"), "Leaving does not clear the mark");
+    // macOS counts from the top of the window, a 28 px title bar above the page.
+    const macPoint = at(dropFolder);
+    dragEvent("over", { x: macPoint.x, y: macPoint.y + 28 }, innerHeight + 28);
+    check(dropFolder.classList.contains("drop-target"), "A macOS drag point missed its folder");
+    dragEvent("leave");
+    const fileRow = document.querySelector('section[aria-label="Files and folders"] .file-row:not([data-upload-folder])');
+    check(fileRow, "No file row to miss on");
+    dragEvent("over", at(fileRow));
+    check(!document.querySelector(".drop-target"), "A file row was marked as a drop target");
+    dragEvent("drop", at(fileRow));
+    await waitFor(() => document.querySelector("#toast-container").textContent.includes(
+      "Drop onto a folder in shared storage to upload into it."), "A missed drop was not explained");
+    check(!calls.some(call => call.command === "upload_dropped"), "A missed drop uploaded");
+    dragEvent("drop", at(dropFolder));
+    await waitFor(() => document.querySelector("#toast-container").textContent.includes(
+      "Uploaded Dropped with 2 files (10 B) to large-folder."), "Drop upload result missing");
+    const dropped = calls.filter(call => call.command === "upload_dropped");
+    check(dropped.length === 1 && dropped[0].args.nodeId === Number(dropFolder.dataset.uploadFolder), "The drop did not upload into its folder");
     check(violations.length === 0, `CSP blocked resources: ${violations.join(", ")}`);
     const fonts = performance.getEntriesByType("resource").filter(entry => entry.name.includes(".woff2"));
     check(fonts.length === 13 && fonts.every(entry => new URL(entry.name).origin === location.origin), "Fonts are missing or fetched off-site");

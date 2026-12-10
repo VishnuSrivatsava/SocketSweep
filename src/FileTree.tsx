@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { UploadSource } from "./scanIpc";
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
 import type { Range } from "@tanstack/react-virtual";
 import { formatBytes } from "./formatBytes";
@@ -40,7 +41,7 @@ function SizeBar({ ratio }: { ratio: number }) {
   const pct = Math.max(0.5, ratio * 100);
   const hue = ratio > 0.8 ? 15 : ratio > 0.5 ? 45 : 180; // red / amber / teal
   return (
-    <div className="w-24 h-1.5 rounded-full bg-zinc-800 overflow-hidden flex-shrink-0">
+    <div className="row-detail w-24 h-1.5 rounded-full bg-zinc-800 overflow-hidden flex-shrink-0">
       <div
         className="h-full rounded-full size-bar-inner"
         style={{
@@ -82,7 +83,7 @@ interface TreeProps {
   onNuke: (nodeId: number, trigger: HTMLButtonElement) => void;
   onExport: (nodeId: number, name: string, size: number) => void;
   /** Uploads files from the computer into a folder the catalog allows. */
-  onUpload?: (nodeId: number, name: string) => void;
+  onUpload?: (nodeId: number, name: string, source: UploadSource) => void;
   onZoom: (nodeId: number) => void;
   expanded: Set<number>;
   toggle: (nodeId: number) => void;
@@ -148,17 +149,23 @@ function FileRow({ row, open, busy, active, onNuke, onExport, onUpload, onZoom, 
     <span className={isDir ? "text-accent-400" : "text-zinc-500"}>{isDir ? <IconFolder /> : <IconFile />}</span>
     <span className={`truncate text-sm ${isDir ? "text-zinc-200 font-medium" : "text-zinc-400"}`}>{node.name}</span>
   </>;
+  const uploadable = isDir && node.can_upload && !!onUpload;
+  // A folder that takes uploads is also a drop target; ResultScreen finds it
+  // under the pointer by these attributes.
   return <div className="file-row h-10 flex items-center gap-2 px-3 py-1.5 rounded-md group select-none"
+    data-upload-folder={uploadable ? node.id : undefined} data-upload-name={uploadable ? node.name : undefined}
     style={{ paddingLeft: `${12 + depth * 16}px` }}>
     {isDir ? <button className="flex items-center gap-2 min-w-0 flex-1 text-left" disabled={busy}
       tabIndex={active ? 0 : -1} aria-expanded={open} aria-busy={loading} onClick={() => toggle(node.id)}>{label}</button>
       : <span className="flex items-center gap-2 min-w-0 flex-1 text-left">{label}</span>}
-    <span className="hidden sm:inline w-24 text-right text-xs text-zinc-500 flex-shrink-0"
+    <span className="row-detail hidden sm:inline w-24 text-right text-xs text-zinc-500 flex-shrink-0"
       title={isDir ? "Newest change inside this folder" : "Last modified"}>{formatModified(node.modified)}</span>
     <SizeBar ratio={parentSize > 0 ? node.size / parentSize : 0} />
     <span className="w-20 text-right text-xs font-mono text-zinc-500 flex-shrink-0">{formatBytes(node.size)}</span>
     {/* Actions take no width until the row is hovered or one of them has
-        focus, so names keep the room the hidden buttons used to hold. */}
+        focus, so names keep the room the hidden buttons used to hold. While
+        they show, the date and size bar step aside (App.css) so the name
+        keeps room beside them. */}
     <span className="row-actions flex items-center flex-shrink-0 max-w-0 overflow-hidden group-hover:max-w-none group-focus-within:max-w-none">
     {isDir && <button disabled={busy} tabIndex={active ? 0 : -1} onClick={() => onZoom(node.id)}
       className="ml-1 px-2 py-1 rounded-md text-[10px] uppercase font-bold bg-accent-500/10 text-accent-400 border border-accent-500/20">Zoom</button>}
@@ -167,10 +174,15 @@ function FileRow({ row, open, busy, active, onNuke, onExport, onUpload, onZoom, 
       className="ml-1 px-2 py-1 rounded-md bg-accent-500/10 border border-accent-500/20 text-accent-400 text-[10px] uppercase font-bold flex items-center gap-1">
       <span className="hidden sm:inline">Save</span>
     </button>}
-    {isDir && node.can_upload && onUpload && <button disabled={busy} tabIndex={active ? 0 : -1} onClick={() => onUpload(node.id, node.name)}
-      title={`Upload files into ${node.name}`} aria-label={`Upload files into ${node.name}`}
+    {uploadable && <button disabled={busy} tabIndex={active ? 0 : -1} onClick={() => onUpload(node.id, node.name, "files")}
+      title={`Upload files into ${node.name} (or drop files here)`} aria-label={`Upload files into ${node.name}`}
       className="ml-1 px-2 py-1 rounded-md bg-accent-500/10 border border-accent-500/20 text-accent-400 text-[10px] uppercase font-bold flex items-center gap-1">
       <span className="hidden sm:inline">Upload</span>
+    </button>}
+    {uploadable && <button disabled={busy} tabIndex={active ? 0 : -1} onClick={() => onUpload(node.id, node.name, "folder")}
+      title={`Upload a folder into ${node.name} (or drop folders here)`} aria-label={`Upload a folder into ${node.name}`}
+      className="ml-1 px-2 py-1 rounded-md bg-accent-500/10 border border-accent-500/20 text-accent-400 text-[10px] uppercase font-bold flex items-center gap-1 whitespace-nowrap">
+      <span className="hidden sm:inline">Upload folder</span>
     </button>}
     {depth > 0 && node.can_delete && <button disabled={busy} tabIndex={active ? 0 : -1} onClick={event => onNuke(node.id, event.currentTarget)}
       title={`Delete ${node.name}`} aria-label={`Delete ${node.name}`}

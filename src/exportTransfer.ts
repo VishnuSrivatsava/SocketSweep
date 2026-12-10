@@ -107,6 +107,12 @@ export interface UploadResult {
   size: number;
   /** Each file's name on the phone, which may carry a number like "photo (2).jpg". */
   files: { name: string; path: string; size: number }[];
+  /** Picked or dropped folders as created on the phone, maybe numbered like "Trip (2)". */
+  folders: { name: string; path: string }[];
+  /** Every folder the upload created, nested ones included. */
+  createdFolders: number;
+  /** Links and special files inside picked folders, which were not copied. */
+  skipped: number;
 }
 
 /** Parses an upload result; throws on any shape the backend must never send. */
@@ -115,19 +121,51 @@ export function parseUploadResult(value: unknown): UploadResult {
   const folder = typeof record?.folder === "string" ? record.folder : "";
   const size = safeCount(record?.size);
   const count = safeCount(record?.count);
-  const files = Array.isArray(record?.files) ? record.files.flatMap(file => {
-    const entry = plainObject(file);
+  // Older results carry no folder fields; they uploaded files only.
+  const createdFolders = record?.created_folders === undefined ? 0 : safeCount(record.created_folders);
+  const skipped = record?.skipped === undefined ? 0 : safeCount(record.skipped);
+  const named = (item: unknown, nested: boolean) => {
+    const entry = plainObject(item);
     const name = typeof entry?.name === "string" ? entry.name : "";
     const path = typeof entry?.path === "string" ? entry.path : "";
-    const fileSize = safeCount(entry?.size);
-    return name && path === `${folder}/${name}` && fileSize !== null ? [{ name, path, size: fileSize }] : [];
+    const inside = nested
+      ? path.startsWith(`${folder}/`) && path.endsWith(`/${name}`) && !path.slice(folder.length).includes("/../")
+      : path === `${folder}/${name}`;
+    return name && !name.includes("/") && inside ? { entry, name, path } : null;
+  };
+  const files = Array.isArray(record?.files) ? record.files.flatMap(file => {
+    const found = named(file, true);
+    const fileSize = safeCount(found?.entry?.size);
+    return found && fileSize !== null ? [{ name: found.name, path: found.path, size: fileSize }] : [];
   }) : [];
-  if (record?.status !== "uploaded" || !folder || size === null || count === null || count < 1
+  const rawFolders = record?.folders === undefined ? [] : record.folders;
+  const folders = Array.isArray(rawFolders) ? rawFolders.flatMap(item => {
+    const found = named(item, false);
+    return found ? [{ name: found.name, path: found.path }] : [];
+  }) : [];
+  if (record?.status !== "uploaded" || !folder || size === null || count === null
+    || createdFolders === null || skipped === null || count + createdFolders < 1
     || files.length !== count || (Array.isArray(record.files) && record.files.length !== count)
+    || !Array.isArray(rawFolders) || folders.length !== rawFolders.length || folders.length > createdFolders
     || files.reduce((sum, file) => sum + file.size, 0) !== size) {
     throw new Error("Upload returned an unexpected result");
   }
-  return { folder, count, size, files };
+  return { folder, count, size, files, folders, createdFolders, skipped };
+}
+
+/** Names what an upload put on the phone: "Trip (2) with 12 files",
+ *  "notes.txt", "2 folders and 3 files". */
+export function uploadSummary(result: UploadResult): string {
+  const plural = (count: number, word: string) => `${count.toLocaleString("en-US")} ${word}${count === 1 ? "" : "s"}`;
+  const top = result.files.filter(file => file.path === `${result.folder}/${file.name}`);
+  const parts: string[] = [];
+  if (result.folders.length === 1) parts.push(result.folders[0].name);
+  else if (result.folders.length > 1) parts.push(plural(result.folders.length, "folder"));
+  if (top.length === 1) parts.push(top[0].name);
+  else if (top.length > 1) parts.push(plural(top.length, "file"));
+  const what = parts.join(" and ");
+  if (result.folders.length === 0 || top.length > 0) return what;
+  return result.count === 0 ? `${what}, with no files` : `${what} with ${plural(result.count, "file")}`;
 }
 
 export type ExportErrorKind = "cancelled" | "collision" | "stale-session" | "source-changed" | "failed";
