@@ -65,8 +65,8 @@ if (-not (Test-Path -LiteralPath $report -PathType Leaf)) {
   throw "Windows App Certification Kit did not produce a report"
 }
 [xml]$xml = Get-Content -Raw -LiteralPath $report
-$result = $xml.SelectSingleNode("/REPORT/OVERALL_RESULT")
-$overall = if ($result) { $result.InnerText.Trim() } else { "<missing>" }
+$result = $xml.SelectSingleNode("/REPORT/@OVERALL_RESULT")
+$overall = if ($result) { $result.Value.Trim() } else { "<missing>" }
 Write-Host "Overall result: $overall"
 foreach ($test in $xml.SelectNodes("//TEST")) {
   $result = $test.SelectSingleNode("RESULT")
