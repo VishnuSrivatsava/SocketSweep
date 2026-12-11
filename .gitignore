@@ -33,6 +33,7 @@ engine/daemon
 /src-tauri/bin/adb.exe
 /src-tauri/bin/AdbWinApi.dll
 /src-tauri/bin/AdbWinUsbApi.dll
+/src-tauri/bin/platform-tools-NOTICE.txt
 engine/.daemon-build.*/
 output.json
 

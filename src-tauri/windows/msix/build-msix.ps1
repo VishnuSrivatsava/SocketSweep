@@ -1,56 +1,116 @@
-# Builds an x64 MSIX test package from an existing `tauri build` (#222).
-# It lays the files out exactly as the MSI installs them (SocketSweep.exe with
-# bin\adb.exe, its DLLs and the phone helpers beside it), so the app finds
-# them the same way. The package is signed with a throwaway certificate whose
-# subject equals the Publisher; the Store re-signs a submitted package.
+# Builds an x64 MSIX from an existing release Tauri build (#222).
 param(
-  [string]$Name = "SocketSweep.Test",
-  [string]$Publisher = "CN=SocketSweep Test",
-  [string]$PublisherDisplayName = "SocketSweep",
   [Parameter(Mandatory)] [string]$Version,
+  [string]$UpgradeVersion,
+  [switch]$StoreUpload,
   [string]$OutDir = "msix-out"
 )
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
 
-if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw "Version must be X.Y.Z, got '$Version'" }
-$packageVersion = "$Version.0"  # the Store requires the fourth part to be 0
-
-$root = Resolve-Path (Join-Path $PSScriptRoot "..\..")       # src-tauri
-$layout = Join-Path $OutDir "layout"
-Remove-Item -Recurse -Force $OutDir -ErrorAction SilentlyContinue
-New-Item -ItemType Directory -Force (Join-Path $layout "bin"), (Join-Path $layout "Assets") | Out-Null
-
-Copy-Item (Join-Path $root "target\release\SocketSweep.exe") $layout
-foreach ($file in "adb.exe", "AdbWinApi.dll", "AdbWinUsbApi.dll", "daemon", "daemon-armeabi-v7a", "daemon-x86", "daemon-x86_64") {
-  Copy-Item (Join-Path $root "bin\$file") (Join-Path $layout "bin\$file")
+if ($StoreUpload -and $UpgradeVersion) {
+  throw "UpgradeVersion is only for test packages"
+}
+$versions = @($Version)
+if ($UpgradeVersion) { $versions += $UpgradeVersion }
+foreach ($value in $versions) {
+  if ($value -notmatch '^(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})$' -or
+      [version]$value -ge [version]'65536.0.0' -or
+      ([version]$value).Minor -gt 65535 -or ([version]$value).Build -gt 65535 -or
+      ([version]$value).Major -eq 0) {
+    throw "MSIX version must be X.Y.Z with components up to 65535 and a nonzero major version: $value"
+  }
+}
+if ($UpgradeVersion -and [version]$UpgradeVersion -le [version]$Version) {
+  throw "UpgradeVersion must be higher than Version"
 }
 
-# Tile images: `tauri icon` already made them at the sizes the manifest names.
-foreach ($asset in "Square44x44Logo.png", "Square150x150Logo.png", "StoreLogo.png") {
-  Copy-Item (Join-Path $root "icons\$asset") (Join-Path $layout "Assets\$asset")
+$name = "SocketSweep.Test"
+$publisher = "CN=SocketSweep Test"
+$publisherDisplayName = "SocketSweep"
+$variant = "test"
+if ($StoreUpload) {
+  $name = "VishnuSrivatsava.SocketSweep"
+  $publisher = "CN=B07ABFAD-050D-4E30-B879-DF8887CC8B10"
+  $publisherDisplayName = "Vishnu Srivatsava"
+  $variant = "store-upload"
 }
 
-$escape = { param($text) [System.Security.SecurityElement]::Escape($text) }
-$manifest = Get-Content -Raw (Join-Path $PSScriptRoot "AppxManifest.xml")
-$manifest = $manifest.Replace("{{NAME}}", (& $escape $Name)).Replace("{{PUBLISHER}}", (& $escape $Publisher))
-$manifest = $manifest.Replace("{{PUBLISHER_DISPLAY_NAME}}", (& $escape $PublisherDisplayName)).Replace("{{VERSION}}", $packageVersion)
-Set-Content -Path (Join-Path $layout "AppxManifest.xml") -Value $manifest -Encoding utf8
+$root = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path # src-tauri
+$repo = Split-Path -Parent $root
+$revision = git -C $repo rev-parse HEAD
+if ($LASTEXITCODE -ne 0 -or $revision -notmatch '^[0-9a-f]{40}$') {
+  throw "Cannot identify the source revision"
+}
+# Cross-compilation overwrites the checked-in arm64 daemon with a build output.
+$changes = git -C $repo status --porcelain --untracked-files=no -- . ':(exclude)src-tauri/bin/daemon'
+if ($LASTEXITCODE -ne 0 -or $changes) {
+  throw "Build MSIX from a clean checkout so SOURCE.txt identifies the packaged source"
+}
 
-$kit = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\makeappx.exe" | Sort-Object FullName | Select-Object -Last 1
-if (-not $kit) { throw "makeappx.exe not found in the Windows SDK" }
-$sdkBin = $kit.DirectoryName
-$package = Join-Path $OutDir "SocketSweep_${Version}_x64_test.msix"
-& (Join-Path $sdkBin "makeappx.exe") pack /o /d $layout /p $package
-if ($LASTEXITCODE) { throw "makeappx failed ($LASTEXITCODE)" }
+New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
+$outPath = (Resolve-Path $OutDir).Path
+$layout = Join-Path $outPath "layout-$([guid]::NewGuid())"
+$certificate = $null
 
-$certificate = New-SelfSignedCertificate -Type Custom -Subject $Publisher -KeyUsage DigitalSignature `
-  -FriendlyName "SocketSweep MSIX test" -CertStoreLocation "Cert:\CurrentUser\My" `
-  -TextExtension @("2.5.29.37={text}1.3.6.1.5.5.7.3.3", "2.5.29.19={text}") -NotAfter (Get-Date).AddDays(90)
-& (Join-Path $sdkBin "signtool.exe") sign /fd SHA256 /sha1 $certificate.Thumbprint $package
-if ($LASTEXITCODE) { throw "signtool failed ($LASTEXITCODE)" }
-Export-Certificate -Cert $certificate -FilePath (Join-Path $OutDir "SocketSweep_test.cer") | Out-Null
-Remove-Item "Cert:\CurrentUser\My\$($certificate.Thumbprint)"
+try {
+  New-Item -ItemType Directory -Force (Join-Path $layout "bin"), (Join-Path $layout "Assets") | Out-Null
 
-Remove-Item -Recurse -Force $layout
-Get-ChildItem $OutDir | Format-Table Name, Length
+  Copy-Item (Join-Path $root "target\release\SocketSweep.exe") $layout
+  foreach ($file in "adb.exe", "AdbWinApi.dll", "AdbWinUsbApi.dll", "platform-tools-NOTICE.txt", "daemon", "daemon-armeabi-v7a", "daemon-x86", "daemon-x86_64") {
+    Copy-Item (Join-Path $root "bin\$file") (Join-Path $layout "bin\$file")
+  }
+
+  # Tile images: `tauri icon` already made them at the sizes the manifest names.
+  foreach ($asset in "Square44x44Logo.png", "Square150x150Logo.png", "StoreLogo.png") {
+    Copy-Item (Join-Path $root "icons\$asset") (Join-Path $layout "Assets\$asset")
+  }
+
+  Copy-Item (Join-Path $repo "LICENSE") $layout
+  @"
+SocketSweep is distributed under the GNU General Public License, version 3.
+Corresponding source, including the build and packaging scripts:
+https://github.com/VishnuSrivatsava/SocketSweep/tree/$revision
+
+For a CI test build, socketsweep-source.zip in the same artifact contains
+the source of that exact revision.
+"@ | Set-Content -LiteralPath (Join-Path $layout "SOURCE.txt") -Encoding utf8
+
+  $template = Get-Content -Raw (Join-Path $PSScriptRoot "AppxManifest.xml")
+  $template = $template.Replace("{{NAME}}", $name).Replace("{{PUBLISHER}}", $publisher)
+  $template = $template.Replace("{{PUBLISHER_DISPLAY_NAME}}", $publisherDisplayName)
+  $kit = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\makeappx.exe" |
+    Sort-Object FullName | Select-Object -Last 1
+  if (-not $kit) { throw "makeappx.exe not found in the Windows SDK" }
+  $sdkBin = $kit.DirectoryName
+
+  if (-not $StoreUpload) {
+    $certificate = New-SelfSignedCertificate -Type Custom -Subject $publisher -KeyUsage DigitalSignature `
+      -FriendlyName "SocketSweep MSIX test" -CertStoreLocation "Cert:\CurrentUser\My" `
+      -TextExtension @("2.5.29.37={text}1.3.6.1.5.5.7.3.3", "2.5.29.19={text}") -NotAfter (Get-Date).AddDays(90)
+  }
+
+  foreach ($value in $versions) {
+    $manifest = $template.Replace("{{VERSION}}", "$value.0")
+    Set-Content -LiteralPath (Join-Path $layout "AppxManifest.xml") -Value $manifest -Encoding utf8
+    $package = Join-Path $outPath "SocketSweep_${value}_x64_${variant}.msix"
+    & (Join-Path $sdkBin "makeappx.exe") pack /o /d $layout /p $package
+    if ($LASTEXITCODE -ne 0) { throw "makeappx failed ($LASTEXITCODE)" }
+
+    if ($certificate) {
+      & (Join-Path $sdkBin "signtool.exe") sign /fd SHA256 /sha1 $certificate.Thumbprint $package
+      if ($LASTEXITCODE -ne 0) { throw "signtool failed ($LASTEXITCODE)" }
+    }
+  }
+
+  if ($certificate) {
+    Export-Certificate -Cert $certificate -FilePath (Join-Path $outPath "SocketSweep_test.cer") | Out-Null
+    $sourceArchive = Join-Path $outPath "socketsweep-source.zip"
+    git -C $repo archive --format=zip --output $sourceArchive $revision
+    if ($LASTEXITCODE -ne 0) { throw "Cannot archive the corresponding source" }
+  }
+} finally {
+  if ($certificate) { Remove-Item "Cert:\CurrentUser\My\$($certificate.Thumbprint)" }
+  if (Test-Path -LiteralPath $layout) { Remove-Item -Recurse -Force -LiteralPath $layout }
+}
+Get-ChildItem -LiteralPath $outPath | Format-Table Name, Length

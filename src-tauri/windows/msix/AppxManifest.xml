@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Test MSIX for #222. build-msix.ps1 fills in the {{…}} values. -->
+<!-- x64 MSIX for #222. build-msix.ps1 fills in the {{…}} values. -->
 <Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
          xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
          xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
@@ -11,7 +11,7 @@
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
   <Dependencies>
-    <!-- WebView2 ships with Windows 10 21H2+ and Windows 11; Tauri links its loader statically. -->
+    <!-- Evergreen WebView2 is a runtime prerequisite. See docs/windows-msix.md. -->
     <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0" />
   </Dependencies>
   <Resources>
