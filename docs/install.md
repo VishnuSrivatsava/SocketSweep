@@ -22,11 +22,13 @@ Drag SocketSweep to **Applications** and open it. The app is signed ad hoc, not
 by an Apple developer account, so the first time macOS says it cannot verify
 the developer. Verify your DMG against `SHA256SUMS` first, then:
 
-1. Open **System Settings → Privacy & Security**.
-2. Next to the message about SocketSweep, click **Open Anyway**, and confirm.
+1. Click **Done** on the "Not Opened" message.
+2. Open **System Settings → Privacy & Security**.
+3. Next to the line about SocketSweep, click **Open Anyway**, and confirm.
 
-Releases up to v1.8.0 were not signed as a whole, and macOS called them
-**damaged** instead. For those, run this command and reopen SocketSweep:
+Or skip the settings and run this command, then open SocketSweep again. It is
+also the only way past the **damaged** message that releases up to v1.8.0
+showed:
 ```bash
 xattr -cr /Applications/SocketSweep.app
 ```
