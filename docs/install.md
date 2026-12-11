@@ -18,7 +18,15 @@ Quit SocketSweep before upgrading and use the same installer format (`.exe` or `
 
 ## macOS note
 
-Drag SocketSweep to **Applications** and open it. If Gatekeeper says the ad-hoc-signed app is damaged, verify your official DMG against `SHA256SUMS` before running this command, then reopen SocketSweep:
+Drag SocketSweep to **Applications** and open it. The app is signed ad hoc, not
+by an Apple developer account, so the first time macOS says it cannot verify
+the developer. Verify your DMG against `SHA256SUMS` first, then:
+
+1. Open **System Settings → Privacy & Security**.
+2. Next to the message about SocketSweep, click **Open Anyway**, and confirm.
+
+Releases up to v1.8.0 were not signed as a whole, and macOS called them
+**damaged** instead. For those, run this command and reopen SocketSweep:
 ```bash
 xattr -cr /Applications/SocketSweep.app
 ```
