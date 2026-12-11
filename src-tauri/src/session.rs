@@ -18,6 +18,13 @@ mod emulator_smoke;
 
 const START_TIMEOUT: Duration = Duration::from_secs(45);
 const CLEANUP_TIMEOUT: Duration = Duration::from_secs(5);
+/// Tests drive cleanup through scripted ADB, which a slow CI runner can run
+/// past the real budget (#299). They get a generous one; the test with a
+/// deliberately hung ADB sets the real budget back.
+#[cfg(not(test))]
+const DEFAULT_CLEANUP_BUDGET: Duration = CLEANUP_TIMEOUT;
+#[cfg(test)]
+const DEFAULT_CLEANUP_BUDGET: Duration = Duration::from_secs(60);
 // All bundled ABI builds use the API-31 NDK target in engine/build_daemon.py.
 const MIN_ANDROID_API: u32 = 31;
 /// Removes session directories that an earlier run could not clean up, for
@@ -80,6 +87,8 @@ pub(super) struct Session {
     connection: Connection,
     /// The folder the latest scan asked for, so a reloaded window can rescan it.
     scan_root: Option<String>,
+    /// How long cleanup may spend on ADB: `CLEANUP_TIMEOUT` outside tests.
+    cleanup_budget: Duration,
 }
 
 #[derive(serde::Deserialize)]
@@ -225,6 +234,7 @@ impl Session {
                 hardware_serial: None,
             },
             scan_root: None,
+            cleanup_budget: DEFAULT_CLEANUP_BUDGET,
         })
     }
 
@@ -459,7 +469,7 @@ impl Session {
     }
 
     pub fn cleanup(&mut self) -> Vec<String> {
-        let deadline = Instant::now() + CLEANUP_TIMEOUT;
+        let deadline = Instant::now() + self.cleanup_budget;
         let mut errors = Vec::new();
         // A lost allocation reply does not identify the local listener. Never
         // guess which entry belongs to us from its remote port alone.
@@ -1136,9 +1146,14 @@ mod tests {
                 Session::start(adb.clone(), daemon(), "same".into(), false).unwrap();
             let address = session.connection.address;
             fail(&adb, "cleanup-timeout");
+            // The real budget, against an ADB that hangs for 60 s.
+            session.cleanup_budget = CLEANUP_TIMEOUT;
             let started = Instant::now();
-            assert!(!session.cleanup().is_empty());
-            assert!(started.elapsed() < Duration::from_secs(8));
+            let errors = session.cleanup();
+            assert!(errors.iter().any(|error| error.contains("timed out")), "{errors:?}");
+            let elapsed = started.elapsed();
+            assert!(elapsed >= CLEANUP_TIMEOUT - Duration::from_millis(100), "{elapsed:?}");
+            assert!(elapsed < Duration::from_secs(20), "{elapsed:?}");
             assert!(
                 std::net::TcpStream::connect_timeout(&address, Duration::from_millis(200)).is_err()
             );
