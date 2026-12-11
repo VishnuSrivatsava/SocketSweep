@@ -593,12 +593,52 @@ pub(crate) fn comparison_json(
     .map_err(|e| e.to_string())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+#[cfg(any(test, all(windows, feature = "msix-history-test")))]
+pub(crate) mod fixtures {
     use crate::scan_stream::{self, Response};
     use serde_json::{json, Value};
     use std::io::Cursor as Reader;
+
+    pub(crate) fn root_info(root: &str, canonical: &str, read_only: bool) -> String {
+        json!({"status":"ok", "version":1, "scan_root":root,
+            "canonical_root":canonical, "read_only":read_only})
+        .to_string()
+    }
+
+    pub(crate) fn response_at(size: u64, root: &str, read_only: bool) -> Response {
+        fn frame(kind: &str, data: Value) -> Vec<u8> {
+            let data = serde_json::to_vec(&json!({"type":kind,"data":data})).unwrap();
+            let mut bytes = (data.len() as u32).to_be_bytes().to_vec();
+            bytes.extend(data);
+            bytes
+        }
+        let entries = vec![
+            json!({"id":0,"parent":null,"name":root.rsplit('/').next().filter(|name| !name.is_empty()).unwrap_or("/"),"kind":"directory","size":0,"counted":true}),
+            json!({"id":1,"parent":0,"name":"leaf","kind":"file","size":size,"counted":true}),
+        ];
+        let mut bytes = frame(
+            "started",
+            json!({"stream_version":2,"root":root,"read_only":read_only}),
+        );
+        bytes.extend(frame("entries", json!({"entries":entries})));
+        let count = bytes.len();
+        bytes.extend(frame(
+            "done",
+            json!({"total_files":1,"total_dirs":1,"total_size":size,"errors":0,
+                "skipped":0,"scan_time_ms":1,"scan_threads":if read_only {1} else {4},"serialize_ms":0,
+                "send_ms":0,"bytes_sent":count}),
+        ));
+        scan_stream::read(&mut Reader::new(bytes), read_only, |_| Ok(())).unwrap()
+    }
+
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fixtures::{response_at, root_info};
+    use super::*;
+    use crate::scan_stream::Response;
+    use serde_json::{json, Value};
 
     struct Directory(PathBuf);
     impl Directory {
@@ -644,40 +684,8 @@ mod tests {
         serde_json::from_slice(&directory.read()).unwrap()
     }
 
-    fn root_info(root: &str, canonical: &str, read_only: bool) -> String {
-        json!({"status":"ok", "version":1, "scan_root":root,
-            "canonical_root":canonical, "read_only":read_only})
-        .to_string()
-    }
-
     fn response(size: u64) -> Response {
         response_at(size, "/fixture", false)
-    }
-
-    fn response_at(size: u64, root: &str, read_only: bool) -> Response {
-        fn frame(kind: &str, data: Value) -> Vec<u8> {
-            let data = serde_json::to_vec(&json!({"type":kind,"data":data})).unwrap();
-            let mut bytes = (data.len() as u32).to_be_bytes().to_vec();
-            bytes.extend(data);
-            bytes
-        }
-        let entries = vec![
-            json!({"id":0,"parent":null,"name":root.rsplit('/').next().filter(|name| !name.is_empty()).unwrap_or("/"),"kind":"directory","size":0,"counted":true}),
-            json!({"id":1,"parent":0,"name":"leaf","kind":"file","size":size,"counted":true}),
-        ];
-        let mut bytes = frame(
-            "started",
-            json!({"stream_version":2,"root":root,"read_only":read_only}),
-        );
-        bytes.extend(frame("entries", json!({"entries":entries})));
-        let count = bytes.len();
-        bytes.extend(frame(
-            "done",
-            json!({"total_files":1,"total_dirs":1,"total_size":size,"errors":0,
-                "skipped":0,"scan_time_ms":1,"scan_threads":if read_only {1} else {4},"serialize_ms":0,
-                "send_ms":0,"bytes_sent":count}),
-        ));
-        scan_stream::read(&mut Reader::new(bytes), read_only, |_| Ok(())).unwrap()
     }
 
     #[test]

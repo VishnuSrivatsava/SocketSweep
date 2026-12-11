@@ -3,6 +3,7 @@ param(
   [Parameter(Mandatory)] [string]$Version,
   [string]$UpgradeVersion,
   [switch]$StoreUpload,
+  [string]$HistoryTestExe,
   [string]$OutDir = "msix-out"
 )
 $ErrorActionPreference = "Stop"
@@ -10,6 +11,9 @@ Set-StrictMode -Version Latest
 
 if ($StoreUpload -and $UpgradeVersion) {
   throw "UpgradeVersion is only for test packages"
+}
+if ($HistoryTestExe -and ($StoreUpload -or $Version -ne "1.0.0" -or $UpgradeVersion -ne "1.0.1")) {
+  throw "The CI history test requires versions 1.0.0 and 1.0.1 and the test identity"
 }
 $versions = @($Version)
 if ($UpgradeVersion) { $versions += $UpgradeVersion }
@@ -37,6 +41,12 @@ if ($StoreUpload) {
 }
 
 $root = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path # src-tauri
+$appBinary = Join-Path $root "target\release\SocketSweep.exe"
+if ($HistoryTestExe) {
+  $appBinary = (Resolve-Path -LiteralPath $HistoryTestExe).Path
+  $name = "SocketSweep.HistoryTest"
+  $variant = "history-test"
+}
 $repo = Split-Path -Parent $root
 $revision = git -C $repo rev-parse HEAD
 if ($LASTEXITCODE -ne 0 -or $revision -notmatch '^[0-9a-f]{40}$') {
@@ -56,7 +66,7 @@ $certificate = $null
 try {
   New-Item -ItemType Directory -Force (Join-Path $layout "bin"), (Join-Path $layout "Assets") | Out-Null
 
-  Copy-Item (Join-Path $root "target\release\SocketSweep.exe") $layout
+  Copy-Item -LiteralPath $appBinary -Destination (Join-Path $layout "SocketSweep.exe")
   foreach ($file in "adb.exe", "AdbWinApi.dll", "AdbWinUsbApi.dll", "platform-tools-NOTICE.txt", "daemon", "daemon-armeabi-v7a", "daemon-x86", "daemon-x86_64") {
     Copy-Item (Join-Path $root "bin\$file") (Join-Path $layout "bin\$file")
   }
@@ -90,7 +100,15 @@ the source of that exact revision.
       -TextExtension @("2.5.29.37={text}1.3.6.1.5.5.7.3.3", "2.5.29.19={text}") -NotAfter (Get-Date).AddDays(90)
   }
 
+  $serial = "msix-fixture-$([guid]::NewGuid())"
   foreach ($value in $versions) {
+    if ($HistoryTestExe) {
+      @{
+        report = Join-Path $outPath "history-$value.json"
+        serial = $serial
+        after_upgrade = $value -eq $UpgradeVersion
+      } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $layout "history-test.json") -Encoding utf8
+    }
     $manifest = $template.Replace("{{VERSION}}", "$value.0")
     Set-Content -LiteralPath (Join-Path $layout "AppxManifest.xml") -Value $manifest -Encoding utf8
     $package = Join-Path $outPath "SocketSweep_${value}_x64_${variant}.msix"
@@ -105,9 +123,11 @@ the source of that exact revision.
 
   if ($certificate) {
     Export-Certificate -Cert $certificate -FilePath (Join-Path $outPath "SocketSweep_test.cer") | Out-Null
-    $sourceArchive = Join-Path $outPath "socketsweep-source.zip"
-    git -C $repo archive --format=zip --output $sourceArchive $revision
-    if ($LASTEXITCODE -ne 0) { throw "Cannot archive the corresponding source" }
+    if (-not $HistoryTestExe) {
+      $sourceArchive = Join-Path $outPath "socketsweep-source.zip"
+      git -C $repo archive --format=zip --output $sourceArchive $revision
+      if ($LASTEXITCODE -ne 0) { throw "Cannot archive the corresponding source" }
+    }
   }
 } finally {
   if ($certificate) { Remove-Item "Cert:\CurrentUser\My\$($certificate.Thumbprint)" }

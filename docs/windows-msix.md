@@ -36,7 +36,14 @@ Use a clean checkout, the Windows SDK, and the [development setup](development.m
 & src-tauri/windows/msix/test-msix.ps1 -Version 1.0.0 -UpgradeVersion 1.0.1 -OutDir msix-out
 ```
 
-The smoke script installs both versions on the runner, launches the upgraded app, checks that it starts its bundled ADB, and requires a passing WACK report. The physical USB and scan history checks are in the tester steps above. Use a fresh Windows VM or runner for the smoke script.
+The smoke script installs both versions on the runner, launches the upgraded app, checks that it starts its bundled ADB, and requires a passing WACK report. Use a fresh Windows VM or runner for the smoke script.
+
+CI separately installs two fixture packages under the `SocketSweep.HistoryTest`
+identity. The first app writes a baseline through the regular history code using
+a verified scan stream with zero access errors. After an in-place upgrade, the
+second app must find that baseline and report the expected delta. This exercises
+the packaged app data directory and real history persistence without phone
+hardware. The fixture packages are kept out of the tester download.
 
 For a Store upload build, use `-StoreUpload -Version <release-version> -OutDir msix-upload` from a checkout with the release version recorded in the source. This switches to the Partner Center identity and produces an unsigned package. Before submission, publish the matching source and give the Store listing a link to it. The package includes `LICENSE` and `SOURCE.txt` with the exact commit. Test artifacts also include a Git archive of that commit alongside the packages.
 

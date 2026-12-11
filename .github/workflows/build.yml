@@ -453,6 +453,15 @@ jobs:
           & src-tauri/windows/msix/build-msix.ps1 -Version 1.0.0 -UpgradeVersion 1.0.1 -OutDir msix-out
           & src-tauri/windows/msix/test-msix.ps1 -Version 1.0.0 -UpgradeVersion 1.0.1 -OutDir msix-out
 
+      - name: Verify MSIX scan history survives an upgrade (x64)
+        if: matrix.platform == 'windows' && !startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        run: |
+          cargo build --locked --release --manifest-path src-tauri/Cargo.toml --bin tauri-app --features tauri/custom-protocol,msix-history-test
+          if ($LASTEXITCODE -ne 0) { throw "Could not build the MSIX history test executable" }
+          & src-tauri/windows/msix/build-msix.ps1 -Version 1.0.0 -UpgradeVersion 1.0.1 -HistoryTestExe src-tauri/target/release/tauri-app.exe -OutDir msix-history
+          & src-tauri/windows/msix/test-history-upgrade.ps1 -OutDir msix-history
+
       - name: Upload test MSIX
         if: matrix.platform == 'windows' && !startsWith(github.ref, 'refs/tags/')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
