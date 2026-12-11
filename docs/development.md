@@ -38,7 +38,8 @@ A fresh checkout needs the host platform-tools files before building or running
 Tauri; the app uses these bundled copies, not `adb` on your `PATH`. On Linux and
 macOS, copy the executable `adb` from your Android SDK's `platform-tools` to
 `src-tauri/bin/adb`. On Windows, copy `adb.exe`, `AdbWinApi.dll` and
-`AdbWinUsbApi.dll` to `src-tauri/bin/`; Tauri picks up the Windows resource list
+`AdbWinUsbApi.dll` to `src-tauri/bin/`, and copy the archive’s `NOTICE.txt` there
+as `platform-tools-NOTICE.txt`. Tauri picks up the Windows resource list
 automatically.
 
 ```bash

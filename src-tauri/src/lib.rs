@@ -29,6 +29,8 @@ mod export;
 mod upload;
 mod scan_stream;
 mod scan_store;
+#[cfg(all(windows, feature = "msix-history-test"))]
+mod msix_history_test;
 mod scan_history;
 mod session;
 mod device_watch;
@@ -681,8 +683,7 @@ fn run_scan(
         let recorded = history_entry.and_then(|completion| {
             let root_info = daemon_command_at(connection.address, "SCAN_ROOT_INFO",
                 &connection.token, Duration::from_secs(3))?;
-            let entry = completion.verify_root(&root_info)?;
-            scan_history::record(&history_directory(&app)?, entry)
+            record_completed_scan(&app, completion, &root_info)
         });
         match recorded {
             Ok(recorded) => scan_history::note_comparison(&serial, generation, recorded.previous),
@@ -698,6 +699,15 @@ fn run_scan(
     } else {
         result
     }
+}
+
+fn record_completed_scan(
+    app: &tauri::AppHandle,
+    completion: scan_history::CompletedScan,
+    root_info: &str,
+) -> Result<scan_history::Recorded, String> {
+    let entry = completion.verify_root(root_info)?;
+    scan_history::record(&history_directory(app)?, entry)
 }
 
 /// Where scan history lives. Debug builds never share it with an installed
@@ -1660,6 +1670,8 @@ pub fn run() {
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
+            #[cfg(all(windows, feature = "msix-history-test"))]
+            msix_history_test::run(app.handle())?;
             if let Ok(adb) = get_bundled_binary(app.handle(), "adb") {
                 devices::start_server(adb);
             }

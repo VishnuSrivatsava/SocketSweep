@@ -189,6 +189,7 @@ jobs:
           Copy-Item platform-tools\adb.exe         src-tauri\bin\adb.exe
           Copy-Item platform-tools\AdbWinApi.dll    src-tauri\bin\AdbWinApi.dll
           Copy-Item platform-tools\AdbWinUsbApi.dll src-tauri\bin\AdbWinUsbApi.dll
+          Copy-Item platform-tools\NOTICE.txt       src-tauri\bin\platform-tools-NOTICE.txt
           Remove-Item -Recurse -Force platform-tools, platform-tools.zip
           Write-Host "✓ ADB binaries ready for Windows"
 
@@ -442,6 +443,45 @@ jobs:
               for path in files:
                   if not path.is_file() or path.stat().st_size == 0:
                       raise SystemExit(f"Empty or invalid installer output: {path}")
+
+      # x64 pilot only (#222). Tag builds rewrite version files and produce
+      # the regular release installers. The pilot packages archive clean source.
+      - name: Build and check test MSIX (x64)
+        if: matrix.platform == 'windows' && !startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        run: |
+          & src-tauri/windows/msix/build-msix.ps1 -Version 1.0.0 -UpgradeVersion 1.0.1 -OutDir msix-out
+          & src-tauri/windows/msix/test-msix.ps1 -Version 1.0.0 -UpgradeVersion 1.0.1 -OutDir msix-out
+
+      - name: Verify MSIX scan history survives an upgrade (x64)
+        if: matrix.platform == 'windows' && !startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        run: |
+          cargo build --locked --release --manifest-path src-tauri/Cargo.toml --bin tauri-app --features tauri/custom-protocol,msix-history-test
+          if ($LASTEXITCODE -ne 0) { throw "Could not build the MSIX history test executable" }
+          & src-tauri/windows/msix/build-msix.ps1 -Version 1.0.0 -UpgradeVersion 1.0.1 -HistoryTestExe src-tauri/target/release/tauri-app.exe -OutDir msix-history
+          & src-tauri/windows/msix/test-history-upgrade.ps1 -OutDir msix-history
+
+      - name: Upload test MSIX
+        if: matrix.platform == 'windows' && !startsWith(github.ref, 'refs/tags/')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: msix-test-x64
+          path: |
+            msix-out/*.msix
+            msix-out/SocketSweep_test.cer
+            msix-out/socketsweep-source.zip
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload WACK report
+        if: always() && matrix.platform == 'windows' && !startsWith(github.ref, 'refs/tags/')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: msix-wack-x64
+          path: msix-out/wack-report.xml
+          if-no-files-found: ignore
+          retention-days: 30
 
       - name: Upload installer artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
