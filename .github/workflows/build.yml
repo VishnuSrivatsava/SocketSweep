@@ -443,6 +443,25 @@ jobs:
                   if not path.is_file() or path.stat().st_size == 0:
                       raise SystemExit(f"Empty or invalid installer output: {path}")
 
+      # Test MSIX for the Microsoft Store evaluation (#222). Not a release
+      # asset: it is signed with a throwaway certificate.
+      - name: Build and check test MSIX (x64)
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          $version = node -p "require('./package.json').version"
+          & src-tauri/windows/msix/build-msix.ps1 -Version $version -OutDir msix-out
+          & src-tauri/windows/msix/test-msix.ps1 -OutDir msix-out
+
+      - name: Upload test MSIX
+        if: matrix.platform == 'windows'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: msix-test-x64
+          path: msix-out/
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Upload installer artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
