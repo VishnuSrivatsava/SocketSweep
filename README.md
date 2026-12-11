@@ -42,8 +42,8 @@ screenshot above took 13.7 seconds.
 
 Get them from the [latest release](https://github.com/VishnuSrivatsava/SocketSweep/releases/latest).
 Your phone needs Android 12 or newer. See [install notes](docs/install.md)
-for the macOS "app is damaged" fix, AppImage updates, Arch Linux and Windows
-upgrades.
+for opening the app on macOS the first time, AppImage updates, Arch Linux and
+Windows upgrades.
 
 ## Use
 

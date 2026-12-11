@@ -241,6 +241,13 @@ jobs:
             minimum=$(xcrun vtool -arch "$arch" -show-build "$contents/MacOS/SocketSweep" | awk '$1 == "minos" {print $2}')
             test "$minimum" = 13.3
           done
+          # Ad hoc signed as a whole (#305): every file sealed, under the app's own identifier.
+          codesign --verify --deep --strict --verbose=2 "$contents/.."
+          signature=$(codesign -dv "$contents/.." 2>&1)
+          echo "$signature"
+          grep -q '^Identifier=com.mathcuber.socketsweep$' <<<"$signature"
+          grep -q '^Signature=adhoc$' <<<"$signature"
+          grep -q '^Sealed Resources version=' <<<"$signature"
 
       - name: Verify Debian package metadata and launcher
         if: runner.os == 'Linux'
