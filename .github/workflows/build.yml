@@ -2,7 +2,7 @@ name: Build SocketSweep
 
 on:
   push:
-    branches: [main]
+    branches: [main, codex/usb-reconnect-msix]
     tags: ['v*']
   pull_request:
     branches: [main]
@@ -450,8 +450,8 @@ jobs:
         if: matrix.platform == 'windows' && !startsWith(github.ref, 'refs/tags/')
         shell: pwsh
         run: |
-          & src-tauri/windows/msix/build-msix.ps1 -Version 1.0.0 -UpgradeVersion 1.0.1 -OutDir msix-out
-          & src-tauri/windows/msix/test-msix.ps1 -Version 1.0.0 -UpgradeVersion 1.0.1 -OutDir msix-out
+          & src-tauri/windows/msix/build-msix.ps1 -Version 1.0.1 -UpgradeVersion 1.0.2 -OutDir msix-out
+          & src-tauri/windows/msix/test-msix.ps1 -Version 1.0.1 -UpgradeVersion 1.0.2 -OutDir msix-out
 
       - name: Verify MSIX scan history survives an upgrade (x64)
         if: matrix.platform == 'windows' && !startsWith(github.ref, 'refs/tags/')
