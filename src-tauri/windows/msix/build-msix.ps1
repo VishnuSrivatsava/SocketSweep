@@ -61,6 +61,7 @@ if ($LASTEXITCODE -ne 0 -or $changes) {
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $outPath = (Resolve-Path $OutDir).Path
 $layout = Join-Path $outPath "layout-$([guid]::NewGuid())"
+$priConfig = Join-Path $outPath "priconfig-$([guid]::NewGuid()).xml"
 $certificate = $null
 
 try {
@@ -71,9 +72,13 @@ try {
     Copy-Item (Join-Path $root "bin\$file") (Join-Path $layout "bin\$file")
   }
 
-  # Tile images: `tauri icon` already made them at the sizes the manifest names.
+  # Tile images: base assets plus scale/unplated MSIX qualifiers indexed into resources.pri.
   foreach ($asset in "Square44x44Logo.png", "Square150x150Logo.png", "StoreLogo.png") {
     Copy-Item (Join-Path $root "icons\$asset") (Join-Path $layout "Assets\$asset")
+  }
+  $msixIcons = Join-Path $root "icons\msix"
+  if (Test-Path -LiteralPath $msixIcons) {
+    Copy-Item (Join-Path $msixIcons "*.png") (Join-Path $layout "Assets")
   }
 
   Copy-Item (Join-Path $repo "LICENSE") $layout
@@ -93,6 +98,10 @@ the source of that exact revision.
     Sort-Object FullName | Select-Object -Last 1
   if (-not $kit) { throw "makeappx.exe not found in the Windows SDK" }
   $sdkBin = $kit.DirectoryName
+  $makepri = Join-Path $sdkBin "makepri.exe"
+  if (-not (Test-Path -LiteralPath $makepri -PathType Leaf)) { throw "makepri.exe not found in the Windows SDK" }
+  & $makepri createconfig /cf $priConfig /dq en-US /o
+  if ($LASTEXITCODE -ne 0) { throw "makepri createconfig failed ($LASTEXITCODE)" }
 
   if (-not $StoreUpload) {
     $certificate = New-SelfSignedCertificate -Type Custom -Subject $publisher -KeyUsage DigitalSignature `
@@ -111,6 +120,8 @@ the source of that exact revision.
     }
     $manifest = $template.Replace("{{VERSION}}", "$value.0")
     Set-Content -LiteralPath (Join-Path $layout "AppxManifest.xml") -Value $manifest -Encoding utf8
+    & $makepri new /pr $layout /cf $priConfig /mn (Join-Path $layout "AppxManifest.xml") /in $name /of (Join-Path $layout "resources.pri") /o
+    if ($LASTEXITCODE -ne 0) { throw "makepri new failed ($LASTEXITCODE)" }
     $package = Join-Path $outPath "SocketSweep_${value}_x64_${variant}.msix"
     & (Join-Path $sdkBin "makeappx.exe") pack /o /d $layout /p $package
     if ($LASTEXITCODE -ne 0) { throw "makeappx failed ($LASTEXITCODE)" }
@@ -131,6 +142,7 @@ the source of that exact revision.
   }
 } finally {
   if ($certificate) { Remove-Item "Cert:\CurrentUser\My\$($certificate.Thumbprint)" }
+  if (Test-Path -LiteralPath $priConfig) { Remove-Item -Force -LiteralPath $priConfig }
   if (Test-Path -LiteralPath $layout) { Remove-Item -Recurse -Force -LiteralPath $layout }
 }
 Get-ChildItem -LiteralPath $outPath | Format-Table Name, Length

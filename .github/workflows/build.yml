@@ -487,7 +487,10 @@ jobs:
                   raise SystemExit("Store MSIX publisher display name mismatch")
               if {"AppxSignature.p7x", "history-test.json"} & set(package.namelist()):
                   raise SystemExit("Store MSIX contains a test signature or fixture")
-              for name in ("SocketSweep.exe", "bin/adb.exe", "bin/AdbWinApi.dll", "bin/AdbWinUsbApi.dll",
+              for name in ("SocketSweep.exe", "resources.pri",
+                           "Assets/Square44x44Logo.targetsize-24_altform-unplated.png",
+                           "Assets/Square44x44Logo.targetsize-24_altform-lightunplated.png",
+                           "bin/adb.exe", "bin/AdbWinApi.dll", "bin/AdbWinUsbApi.dll",
                            "bin/daemon", "bin/daemon-armeabi-v7a", "bin/daemon-x86", "bin/daemon-x86_64",
                            "bin/platform-tools-NOTICE.txt", "LICENSE"):
                   if package.getinfo(name).file_size == 0:

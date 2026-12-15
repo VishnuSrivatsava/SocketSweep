@@ -23,7 +23,7 @@ foreach ($value in $versions) {
   Write-Host "Installed $($installed.PackageFullName) at $($installed.InstallLocation)"
 }
 
-foreach ($file in "SocketSweep.exe", "bin\adb.exe", "bin\AdbWinApi.dll", "bin\AdbWinUsbApi.dll",
+foreach ($file in "SocketSweep.exe", "resources.pri", "bin\adb.exe", "bin\AdbWinApi.dll", "bin\AdbWinUsbApi.dll",
                     "bin\daemon", "bin\daemon-armeabi-v7a", "bin\daemon-x86", "bin\daemon-x86_64",
                     "bin\platform-tools-NOTICE.txt", "LICENSE", "SOURCE.txt") {
   if (-not (Test-Path -LiteralPath (Join-Path $installed.InstallLocation $file) -PathType Leaf)) {
