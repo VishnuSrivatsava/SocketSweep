@@ -171,15 +171,19 @@ export function ResultScreen({
             id="btn-rescan"
             disabled={busy} onClick={onRescan}
             className="px-3 py-1.5 rounded-lg text-xs font-medium bg-zinc-800 text-zinc-300
-              hover:bg-zinc-700 hover:text-zinc-100 border border-zinc-700/50"
+              enabled:hover:bg-zinc-700 enabled:hover:text-zinc-100 border border-zinc-700/50
+              disabled:opacity-50 disabled:cursor-not-allowed"
           >
             ↻ Rescan
           </button>
           <button
             id="btn-disconnect"
             disabled={working} onClick={onDisconnect}
-            className="px-3 py-1.5 rounded-lg text-xs font-medium bg-zinc-800 text-zinc-400
-              hover:bg-red-950/50 hover:text-red-400 border border-zinc-700/50"
+            className={`px-3 py-1.5 rounded-lg text-xs font-medium bg-zinc-800 border border-zinc-700/50
+              disabled:opacity-50 disabled:cursor-not-allowed
+              ${disconnected
+                ? "text-zinc-100 enabled:hover:bg-zinc-700"
+                : "text-zinc-400 enabled:hover:bg-red-950/50 enabled:hover:text-red-400"}`}
           >
             {disconnected ? "Close results" : "Disconnect"}
           </button>

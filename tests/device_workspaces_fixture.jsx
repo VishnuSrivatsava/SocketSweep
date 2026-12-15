@@ -314,6 +314,9 @@ void (async () => {
   await waitFor(() => panel(B).querySelector("[data-connection-lost]"), "An unplug without an ADB event left completed results looking connected");
   check(panel(B).querySelector("#btn-rescan").disabled && !panel(B).querySelector("#btn-disconnect").disabled
     && rowsIn(panel(B)).length === 129 && tab(B).querySelector('[role="img"]'), "Disconnected results lost the snapshot or allowed rescan");
+  const rescanStyle = getComputedStyle(panel(B).querySelector("#btn-rescan"));
+  const closeStyle = getComputedStyle(panel(B).querySelector("#btn-disconnect"));
+  check(Number(rescanStyle.opacity) < Number(closeStyle.opacity), "Rescan looked as available as Close results");
   check(!panel(A).querySelector("#btn-rescan").disabled && !tab(A).querySelector('[role="img"]'), "Unplugging B disabled A");
   const beforeReplug = calls.length;
   devices.splice(1, 0, removed);
