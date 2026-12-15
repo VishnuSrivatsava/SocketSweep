@@ -309,16 +309,15 @@ void (async () => {
   "Adoption was not logged");
   tab(B).click();
   await waitFor(() => shown(B) && rowsIn(panel(B)).length === 129, "B's rescanned results did not show");
-  // ADB reports an unplug while both completed scans are open.
+  // Keep the ADB watcher silent, as on the Windows laptop.
   const [removed] = devices.splice(1, 1);
-  callbacks.get(deviceWatch)({ index: 0, message: null });
-  await waitFor(() => panel(B).querySelector("[data-connection-lost]"), "Unplug left completed results looking connected");
+  await waitFor(() => panel(B).querySelector("[data-connection-lost]"), "An unplug without an ADB event left completed results looking connected");
   check(panel(B).querySelector("#btn-rescan").disabled && !panel(B).querySelector("#btn-disconnect").disabled
     && rowsIn(panel(B)).length === 129 && tab(B).querySelector('[role="img"]'), "Disconnected results lost the snapshot or allowed rescan");
   check(!panel(A).querySelector("#btn-rescan").disabled && !tab(A).querySelector('[role="img"]'), "Unplugging B disabled A");
   const beforeReplug = calls.length;
   devices.splice(1, 0, removed);
-  callbacks.get(deviceWatch)({ index: 1, message: null });
+  callbacks.get(deviceWatch)({ index: 0, message: null });
   await waitFor(() => calls.slice(beforeReplug).some(call => call.command === "list_devices"), "Replug missed discovery");
   await waitFor(() => $("#terminal-log").textContent.includes("change, 2 ready of 3"), "Replug discovery did not finish");
   check(panel(B).querySelector("#btn-rescan").disabled, "Replug revived a dead session");

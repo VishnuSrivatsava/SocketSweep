@@ -20,8 +20,8 @@ collapsed under **Technical details**. Expanded details scroll within a bounded
 panel instead of filling the setup screen.
 
 Discovery runs on entering Setup or results, on Refresh, and when ADB reports that its
-device list changed (plug-in, unplug, authorization), without background
-polling. One `adb track-devices` client runs while the app is open. Its
+device list changed (plug-in, unplug, authorization). Open scan results
+also recheck periodically in case the watcher misses an event. One `adb track-devices` client runs while the app is open. Its
 messages carry no device data: a change that differs from the previous list
 re-runs the normal `devices -l` discovery, so readiness always comes from a
 fresh list. The watcher's opening snapshot is a baseline, not a change, and

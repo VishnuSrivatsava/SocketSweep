@@ -45,7 +45,13 @@ export function useScanSession(addLog: (message: string) => void) {
   }, []);
   // Keep the ADB change subscription active on results, and refresh on
   // returning to Setup or finishing a connection attempt.
-  const deviceSelection = useDevices(connecting ? null : activeSerial === null ? "setup" : "results", addLog, onDiscovered);
+  const monitorResults = workspaces.some(phone => !phone.disconnected && statuses[phone.serial]?.phase === "result");
+  const deviceSelection = useDevices(
+    connecting ? null : activeSerial === null ? "setup" : "results",
+    addLog,
+    onDiscovered,
+    monitorResults,
+  );
   const { serial: selectedSerial, ready: deviceReady, devices } = deviceSelection;
   const [rootMode, setRootMode] = useState(false);
   const [rootPath, setRootPath] = useState("/data");
