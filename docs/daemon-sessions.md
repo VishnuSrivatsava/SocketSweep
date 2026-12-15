@@ -148,8 +148,18 @@ write, close and publication failures identify their stage on stderr.
 | Device disappears, root permission changes, or cleanup times out | Local state/child are released; private files or a forward may remain. Cleanup errors do not authorize broader deletion. |
 | App crashes during startup | The lifetime channel retires a launched daemon; private files may remain, including a 0600 token if launch had not consumed it yet. |
 
-ADB is a shared service controlled by the desktop account. This design isolates
-cooperating SocketSweep sessions; it does not claim protection from that same
+ADB is a shared service controlled by the desktop account on port `5037`.
+When SocketSweep launches and no ADB server is listening yet, its bundled
+`adb start-server` starts a persistent `adb` daemon (`adb -L tcp:5037 fork-server server`)
+from SocketSweep's `bin` directory (on Windows MSIX, inside the package's
+`WindowsApps` directory; on standard Windows installs, inside the app's `bin`
+folder). Closing SocketSweep's last window exits the app process, WebView2
+subprocesses, the `adb track-devices` watcher, and every session-owned
+`adb shell -T` helper, while intentionally leaving the shared ADB server running
+so other Android tools (such as `adb` CLI or Android Studio) keep their
+connections and forwards intact. If another tool already started an ADB server
+before SocketSweep opened, SocketSweep reuses it and leaves it running on exit.
+This design isolates cooperating SocketSweep sessions; it does not claim protection from that same
 account deliberately force-rebinding mappings or replacing the bundled tools.
 Android shell storage permission grants remain shared by the shell UID, as in
 the existing setup. Root launches still use only an already-root adbd or

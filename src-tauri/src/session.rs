@@ -1,8 +1,8 @@
 //! One connection owns its device files, allocated forward and lifetime child.
 //! Teardown never identifies a remote process by a name or reusable PID.
 use crate::{
-    adb_command, adb_with_input_timeout, device_shell_command, new_random_id, require_handshake,
-    select_privilege, Privilege,
+    adb_command, adb_with_input_timeout, adb_with_input_timeout_cancellable, device_shell_command,
+    is_shutting_down, new_random_id, require_handshake, select_privilege, Privilege,
 };
 use std::io::Read;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -190,24 +190,52 @@ impl Session {
         self.scan_root.as_deref()
     }
 
+    fn adb_with_shutdown(
+        &self,
+        args: &[&str],
+        input: Option<&[u8]>,
+        deadline: Instant,
+        cancel_on_shutdown: bool,
+    ) -> Result<String, String> {
+        let mut targeted = vec!["-s", self.serial.as_str()];
+        targeted.extend_from_slice(args);
+        adb_with_input_timeout_cancellable(
+            &self.adb,
+            &targeted,
+            input,
+            remaining(deadline)?.min(Duration::from_secs(15)),
+            cancel_on_shutdown,
+        )
+    }
+
     fn adb(
         &self,
         args: &[&str],
         input: Option<&[u8]>,
         deadline: Instant,
     ) -> Result<String, String> {
-        let mut targeted = vec!["-s", self.serial.as_str()];
-        targeted.extend_from_slice(args);
-        adb_with_input_timeout(
-            &self.adb,
-            &targeted,
-            input,
-            remaining(deadline)?.min(Duration::from_secs(15)),
-        )
+        self.adb_with_shutdown(args, input, deadline, false)
+    }
+
+    fn adb_startup(
+        &self,
+        args: &[&str],
+        input: Option<&[u8]>,
+        deadline: Instant,
+    ) -> Result<String, String> {
+        self.adb_with_shutdown(args, input, deadline, true)
     }
 
     fn shell(&self, command: &str, deadline: Instant) -> Result<String, String> {
         self.adb(
+            &["shell", &device_shell_command(self.privilege, command)],
+            None,
+            deadline,
+        )
+    }
+
+    fn shell_startup(&self, command: &str, deadline: Instant) -> Result<String, String> {
+        self.adb_startup(
             &["shell", &device_shell_command(self.privilege, command)],
             None,
             deadline,
@@ -330,16 +358,16 @@ impl Session {
         guard: HardwareGuard<'_>,
     ) -> Result<String, String> {
         let deadline = Instant::now() + START_TIMEOUT;
-        if !supports_shell_v2(&self.adb(&["features"], None, deadline)?) {
+        if !supports_shell_v2(&self.adb_startup(&["features"], None, deadline)?) {
             return Err("The connected device must support ADB shell v2 for owned sessions".into());
         }
-        require_android_api(&self.adb(&["shell", "getprop ro.build.version.sdk"], None, deadline)?)?;
+        require_android_api(&self.adb_startup(&["shell", "getprop ro.build.version.sdk"], None, deadline)?)?;
         // Before anything on the phone changes: refuse a phone that already
         // has a session under another ADB serial (for example USB and Wi-Fi).
         self.connection.hardware_serial =
-            hardware_serial(&self.adb(&["shell", "getprop ro.serialno"], None, deadline)?);
+            hardware_serial(&self.adb_startup(&["shell", "getprop ro.serialno"], None, deadline)?);
         guard(self.connection.hardware_serial.as_deref())?;
-        let abis = self.adb(&["shell", "getprop ro.product.cpu.abilist"], None, deadline)?;
+        let abis = self.adb_startup(&["shell", "getprop ro.product.cpu.abilist"], None, deadline)?;
         let daemon = if let Some(abi) = exact_abi {
             if !abis.trim().split(',').any(|entry| entry.trim() == abi) {
                 return Err(format!("The selected device does not support benchmark daemon ABI {abi}"));
@@ -348,24 +376,24 @@ impl Session {
         } else {
             bundled_daemon(daemon, &abis)?
         };
-        self.privilege = select_privilege(root_mode, |args| self.adb(args, None, deadline))?;
+        self.privilege = select_privilege(root_mode, |args| self.adb_startup(args, None, deadline))?;
         // Best effort: a failed sweep must never block a new session.
-        let _ = self.adb(&["shell", STALE_SESSION_SWEEP], None, deadline);
+        let _ = self.adb_startup(&["shell", STALE_SESSION_SWEEP], None, deadline);
         // The directory is shell-owned even for su launches, so adb push can
         // write into it. mkdir must succeed exclusively before cleanup owns it.
-        self.adb(
+        self.adb_startup(
             &["shell", &format!("umask 077 && mkdir '{}'", self.directory)],
             None,
             deadline,
         )?;
         self.owned_directory = true;
         let token_path = format!("{}/token", self.directory);
-        self.adb(
+        self.adb_startup(
             &["shell", &format!("umask 077 && cat > '{token_path}'")],
             Some(format!("{}\n", self.connection.token).as_bytes()),
             deadline,
         )?;
-        let _ = self.adb(
+        let _ = self.adb_startup(
             &[
                 "shell",
                 "appops set com.android.shell MANAGE_EXTERNAL_STORAGE allow",
@@ -374,16 +402,19 @@ impl Session {
             deadline,
         );
         let executable = format!("{}/daemon", self.directory);
-        self.adb(
+        self.adb_startup(
             &["push", &daemon.to_string_lossy(), &executable],
             None,
             deadline,
         )?;
-        self.adb(
+        self.adb_startup(
             &["shell", &format!("chmod 700 '{executable}'")],
             None,
             deadline,
         )?;
+        if is_shutting_down() {
+            return Err("SocketSweep is closing.".into());
+        }
         let ready_path = format!("{}/ready", self.directory);
         let mode = if root_mode { " --read-only" } else { "" };
         let worker_args = workers
@@ -405,6 +436,9 @@ impl Session {
         let diagnostics = startup_stderr(child.stderr.take().unwrap());
         self.parent = Some(child);
         let ready = loop {
+            if is_shutting_down() {
+                return Err("SocketSweep is closing.".into());
+            }
             remaining(deadline)?;
             if let Some(status) = self
                 .parent
@@ -421,7 +455,7 @@ impl Session {
                     if details.is_empty() { "No startup diagnostics were received." } else { &details },
                 ));
             }
-            let text = self.shell(
+            let text = self.shell_startup(
                 &format!("if [ -f '{ready_path}' ]; then cat '{ready_path}'; fi"),
                 deadline,
             )?;
@@ -438,7 +472,7 @@ impl Session {
         self.device_port = Some(ready.port);
         self.forward_attempted = true;
         let remote = format!("tcp:{}", ready.port);
-        let local = self.adb(
+        let local = self.adb_startup(
             &["forward", "--no-rebind", "tcp:0", &remote],
             None,
             deadline,
