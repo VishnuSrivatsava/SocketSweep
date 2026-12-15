@@ -16,6 +16,9 @@ rust-version = "1.94"
 name = "tauri_app_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+msix-history-test = ["windows-sys/Win32_Storage_Packaging_Appx"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

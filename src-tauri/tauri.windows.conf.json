@@ -9,6 +9,7 @@
       "bin/adb.exe",
       "bin/AdbWinApi.dll",
       "bin/AdbWinUsbApi.dll",
+      "bin/platform-tools-NOTICE.txt",
       "bin/daemon",
       "bin/daemon-armeabi-v7a",
       "bin/daemon-x86",
