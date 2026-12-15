@@ -4,14 +4,16 @@ import { deviceDiscoveryMessage, parseDeviceList, preserveDeviceSelection } from
 import { boundDiagnostic } from "./logHistory";
 import type { AndroidDevice } from "./devices";
 
-type DiscoverySource = "setup" | "results" | "refresh" | "change";
+type DiscoverySource = "setup" | "results" | "refresh" | "change" | "results-check";
 
 const CHANGE_SETTLE_MS = 250;
+const RESULTS_CHECK_MS = 2000;
 
 export function useDevices(
   mode: "setup" | "results" | null,
   addLog: (message: string) => void,
   onDiscovered?: (devices: AndroidDevice[]) => void,
+  monitorResults = false,
 ) {
   const enabled = mode !== null;
   const [devices, setDevices] = useState<AndroidDevice[]>([]);
@@ -25,11 +27,15 @@ export function useDevices(
   const changeQueued = useRef(false);
   const discoverRef = useRef<(source: DiscoverySource) => Promise<void>>(async () => {});
   const discover = useCallback(async (source: DiscoverySource) => {
+    const quiet = source === "results-check";
+    if (quiet && pending.current) return;
     const id = ++request.current;
     const started = performance.now();
     let outcome = "failed";
-    setLoading(true);
-    setError(null);
+    if (!quiet) {
+      setLoading(true);
+      setError(null);
+    }
     try {
       // StrictMode replays setup effects while their IPC is still pending.
       // Share only that in-flight command; settled lists are never cached.
@@ -45,16 +51,17 @@ export function useDevices(
         }));
       if (id !== request.current) return;
       outcome = `${result.filter(device => device.state === "device").length} ready of ${result.length}`;
-      setDevices(result);
       onDiscovered?.(result);
+      if (quiet) return;
+      setDevices(result);
       select(previous => preserveDeviceSelection(previous, result));
     } catch (error) {
-      if (id !== request.current) return;
+      if (quiet || id !== request.current) return;
       setDevices([]);
       const details = String(error);
       setError({ message: deviceDiscoveryMessage(details), details: boundDiagnostic(details) });
     } finally {
-      if (id === request.current) {
+      if (!quiet && id === request.current) {
         completed.current = { id, started, finished: performance.now(), label: `${source}, ${outcome}` };
         setLoading(false);
       }
@@ -95,6 +102,13 @@ export function useDevices(
     void discover(mode);
     return () => { request.current += 1; };
   }, [mode, discover]);
+  useEffect(() => {
+    if (mode !== "results" || !monitorResults) return;
+    // The ADB watcher can exit or miss a notification. Recheck open
+    // results without updating Setup or recording a log line on every tick.
+    const timer = setInterval(() => void discover("results-check"), RESULTS_CHECK_MS);
+    return () => clearInterval(timer);
+  }, [mode, monitorResults, discover]);
   const refresh = useCallback(() => discover("refresh"), [discover]);
   return {
     devices, serial, select, loading, error, refresh,
