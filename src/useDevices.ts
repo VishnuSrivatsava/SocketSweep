@@ -4,11 +4,16 @@ import { deviceDiscoveryMessage, parseDeviceList, preserveDeviceSelection } from
 import { boundDiagnostic } from "./logHistory";
 import type { AndroidDevice } from "./devices";
 
-type DiscoverySource = "setup" | "refresh" | "change";
+type DiscoverySource = "setup" | "results" | "refresh" | "change";
 
 const CHANGE_SETTLE_MS = 250;
 
-export function useDevices(enabled: boolean, addLog: (message: string) => void) {
+export function useDevices(
+  mode: "setup" | "results" | null,
+  addLog: (message: string) => void,
+  onDiscovered?: (devices: AndroidDevice[]) => void,
+) {
+  const enabled = mode !== null;
   const [devices, setDevices] = useState<AndroidDevice[]>([]);
   const [serial, select] = useState("");
   const [loading, setLoading] = useState(true);
@@ -41,6 +46,7 @@ export function useDevices(enabled: boolean, addLog: (message: string) => void) 
       if (id !== request.current) return;
       outcome = `${result.filter(device => device.state === "device").length} ready of ${result.length}`;
       setDevices(result);
+      onDiscovered?.(result);
       select(previous => preserveDeviceSelection(previous, result));
     } catch (error) {
       if (id !== request.current) return;
@@ -53,7 +59,7 @@ export function useDevices(enabled: boolean, addLog: (message: string) => void) 
         setLoading(false);
       }
     }
-  }, []);
+  }, [onDiscovered]);
   useEffect(() => {
     const timing = completed.current;
     if (!enabled || loading || !timing || timing.id !== request.current) return;
@@ -85,10 +91,10 @@ export function useDevices(enabled: boolean, addLog: (message: string) => void) 
     };
   }, []);
   useEffect(() => {
-    if (!enabled) return;
-    void discover("setup");
+    if (!mode) return;
+    void discover(mode);
     return () => { request.current += 1; };
-  }, [enabled, discover]);
+  }, [mode, discover]);
   const refresh = useCallback(() => discover("refresh"), [discover]);
   return {
     devices, serial, select, loading, error, refresh,

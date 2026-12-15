@@ -22,7 +22,7 @@ export function DeviceWorkspace({ spec, label, active, pushToast, addLog, onEnde
   onEnded: (spec: DeviceWorkspaceSpec, label: string, failure: string | null) => void;
   onStatus: (serial: string, status: WorkspaceStatus) => void;
 }) {
-  const workspace = useDeviceWorkspace(spec, label, active, pushToast, addLog, onEnded);
+  const workspace = useDeviceWorkspace(spec, label, active && !spec.disconnected, pushToast, addLog, onEnded);
   const { phase, busy, locked } = workspace.status;
   useEffect(() => {
     onStatus(spec.serial, { phase, busy, locked });
@@ -41,6 +41,7 @@ export function DeviceWorkspace({ spec, label, active, pushToast, addLog, onEnde
           data={scanData}
           deviceSerial={spec.serial}
           deviceLabel={label}
+          disconnected={spec.disconnected}
           busy={workspace.busy}
           onRescan={workspace.handleRescan}
           onDisconnect={workspace.handleDisconnect}

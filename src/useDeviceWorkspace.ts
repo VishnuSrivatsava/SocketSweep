@@ -14,9 +14,10 @@ import type { Toast } from "./ToastContainer";
 
 export type PushToast = (message: string, type?: Toast["type"]) => void;
 
-/** What the controller learned at connect time. Fixed for the workspace's life. */
+/** Connection details and the terminal state of this session. */
 export interface DeviceWorkspaceSpec {
   id: number;
+  disconnected?: boolean;
   serial: string;
   /** The model, or null if unknown. Display text only, never an identifier. */
   model: string | null;

@@ -1,10 +1,12 @@
 import { useState, useCallback, useEffect, useMemo, useRef } from "react";
 import { adoptSessions, checkAdb, startDaemon } from "./daemonIpc";
+import type { AndroidDevice } from "./devices";
 import { useDevices } from "./useDevices";
-import type { DeviceWorkspaceSpec, PushToast, WorkspaceStatus } from "./useDeviceWorkspace";
+import type { DeviceWorkspaceSpec, WorkspaceStatus } from "./useDeviceWorkspace";
 import { tabLabels } from "./WorkspaceTabs";
 
 export interface LastFailure {
+  connection?: { serial: string; unavailable: boolean };
   device: string;
   message: string;
 }
@@ -14,27 +16,39 @@ export interface LastFailure {
  * (see useDeviceWorkspace) that owns its scan and actions; this controller only
  * starts sessions, opens and closes tabs, and keeps setup's own state.
  */
-export function useScanSession(pushToast: PushToast, addLog: (message: string) => void) {
+export function useScanSession(addLog: (message: string) => void) {
   const [workspaces, setWorkspaces] = useState<DeviceWorkspaceSpec[]>([]);
   // null is the Setup tab; otherwise the serial of the phone on screen.
   const [activeSerial, setActiveSerial] = useState<string | null>(null);
   const [statuses, setStatuses] = useState<Record<string, WorkspaceStatus>>({});
   const [connecting, setConnecting] = useState(false);
-  // Discovery runs while Setup is shown, and also until it has answered once:
-  // a reload that reopens a phone's tab still needs its model for the title.
-  const [discovered, setDiscovered] = useState(false);
-  const deviceSelection = useDevices((activeSerial === null || !discovered) && !connecting, addLog);
-  const { serial: selectedSerial, ready: deviceReady, devices, loading: discovering } = deviceSelection;
-  useEffect(() => {
-    if (!discovering) setDiscovered(true);
-  }, [discovering]);
-  const [rootMode, setRootMode] = useState(false);
-  const [rootPath, setRootPath] = useState("/data");
-  // The last failure that closed a phone's tab or stopped a connection. Toasts
-  // disappear after a few seconds; a long scan that fails needs its reason to
-  // stay on screen.
+  // Keep the reason visible until dismissed or retried. A failed connection
+  // also recovers when discovery sees that same phone go unavailable → ready.
   const [lastError, setLastError] = useState<LastFailure | null>(null);
   const dismissError = useCallback(() => setLastError(null), []);
+  const onDiscovered = useCallback((list: AndroidDevice[]) => {
+    // An ADB serial appearing again cannot restore the old daemon tunnel.
+    // Only a successful discovery can mark a session lost.
+    setWorkspaces(current => {
+      const lost = (phone: DeviceWorkspaceSpec) => !phone.disconnected &&
+        !list.some(device => device.serial === phone.serial && device.state === "device");
+      if (!current.some(lost)) return current;
+      return current.map(phone => lost(phone) ? { ...phone, disconnected: true } : phone);
+    });
+    setLastError(error => {
+      const connection = error?.connection;
+      if (!connection) return error;
+      const ready = list.some(device => device.serial === connection.serial && device.state === "device");
+      if (ready) return connection.unavailable ? null : error;
+      return connection.unavailable ? error : { ...error, connection: { ...connection, unavailable: true } };
+    });
+  }, []);
+  // Keep the ADB change subscription active on results, and refresh on
+  // returning to Setup or finishing a connection attempt.
+  const deviceSelection = useDevices(connecting ? null : activeSerial === null ? "setup" : "results", addLog, onDiscovered);
+  const { serial: selectedSerial, ready: deviceReady, devices } = deviceSelection;
+  const [rootMode, setRootMode] = useState(false);
+  const [rootPath, setRootPath] = useState("/data");
   // Synchronous guards: one connection attempt at a time, one tab per phone.
   const connectPending = useRef(false);
   const connected = useRef(new Set<string>());
@@ -94,14 +108,13 @@ export function useScanSession(pushToast: PushToast, addLog: (message: string) =
       setActiveSerial(current => current === null ? serial : current);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
-      pushToast(`${model}: ${message.split("\n", 1)[0]}`, "error");
       log(`[ERROR] ${message}`);
-      setLastError({ device: model, message });
+      setLastError({ device: model, message, connection: { serial, unavailable: false } });
     } finally {
       connectPending.current = false;
       setConnecting(false);
     }
-  }, [pushToast, addLog, rootMode, rootPath, selectedSerial, deviceReady, devices]);
+  }, [addLog, rootMode, rootPath, selectedSerial, deviceReady, devices]);
 
   // A workspace calls this once its session has stopped.
   const handleEnded = useCallback((spec: DeviceWorkspaceSpec, label: string, failure: string | null) => {

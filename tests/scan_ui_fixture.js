@@ -587,11 +587,17 @@
     connect.click();
     await waitFor(() => document.querySelector("#btn-connect") && !document.querySelector("#btn-refresh-devices").disabled && document.querySelector("#device-status").textContent.includes("disconnected"), "Stale selected device did not return to setup");
     check(calls.filter(call => call.command === "init_daemon").length === 1 && !calls.some(call => call.command === "run_scan"), "Failed/duplicate connect started a scan or silently chose another device");
-    check(!document.querySelector("#toast-container").textContent.includes("fixture startup details"), "Startup diagnostics filled the toast");
+    check(!document.querySelector("#toast-container").textContent.includes("Selected device disconnected"), "Duplicate disconnect toast obscured Setup");
     check(document.querySelector("#terminal-log").textContent.includes("fixture startup details <stderr>") && !document.querySelector("#terminal-log stderr"), "Startup diagnostics were lost or treated as markup");
     check(picker().value === "phone-two" && document.querySelector("#btn-connect").disabled, "Failed startup replaced selected serial");
+    check(document.querySelector("#last-scan-error")?.textContent.includes("Could not connect to Tablet Two"), "Lost the startup error while the selected device was missing");
+    listedDevices = [readyDevices[0], { ...readyDevices[1], state: "offline" }];
+    await refreshDevices();
+    check(connect.disabled && document.querySelector("#last-scan-error"), "An offline phone or another ready phone cleared the error");
     listedDevices = readyDevices;
     await refreshDevices();
+    check(!connect.disabled && picker().value === "phone-two", "Reconnected phone required dismissing the startup error");
+    check(!document.querySelector("#last-scan-error"), "Reconnected phone still showed the previous disconnect error");
     check(getComputedStyle(connect).fontFamily.includes("Inter"), "Setup does not use Inter");
     const bounds = connect.getBoundingClientRect();
     check(Math.abs((bounds.left + bounds.right) / 2 - innerWidth / 2) < 2, `Connect button is not centered: ${bounds.left}..${bounds.right}, viewport ${innerWidth}`);

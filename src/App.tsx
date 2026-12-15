@@ -16,7 +16,7 @@ function App() {
     const entry = `[${new Date().toLocaleTimeString()}] ${msg}`;
     setLogs(prev => appendLog(prev, entry));
   }, []);
-  const session = useScanSession(pushToast, addLog);
+  const session = useScanSession(addLog);
   const { workspaces, labels, statuses, activeSerial, lastError } = session;
   const tabbed = workspaces.length > 0;
 
@@ -34,7 +34,8 @@ function App() {
           ...workspaces.map(workspace => {
             const status = statuses[workspace.serial];
             return { serial: workspace.serial, id: workspace.id, label: labels.get(workspace.serial) ?? "Android device",
-              working: !status || status.phase !== "result" || status.busy, alert: null };
+              working: !status || status.phase !== "result" || status.busy,
+              alert: workspace.disconnected ? "Connection lost" : null };
           }),
         ]}
       />}
