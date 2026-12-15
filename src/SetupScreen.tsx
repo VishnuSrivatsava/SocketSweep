@@ -89,7 +89,7 @@ export function SetupScreen({ onConnect, loading, rootMode, onRootModeChange, ro
             </select>
             <p id="device-status" role={error ? "alert" : "status"} className="text-xs leading-relaxed text-zinc-400">
               {refreshing ? (slowCheck ? "Still checking… ADB can take a few seconds to start after a restart." : "Checking connected devices…") : error?.message ?? (alreadyConnected
-                ? "This phone is connected. Open its tab above, or choose another phone."
+                ? "This phone already has a tab. Open it above, or choose another phone."
                 : deviceSelectionHint(devices, serial))}
             </p>
             {error && <details id="device-error-details" className="text-xs text-zinc-500">
@@ -132,7 +132,9 @@ export function SetupScreen({ onConnect, loading, rootMode, onRootModeChange, ro
           {lastError && !loading && (
             <div id="last-scan-error" role="alert" className="w-full rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-xs leading-relaxed">
               <div className="flex items-start justify-between gap-3">
-                <p className="font-semibold text-red-300">The last scan on {lastError.device} did not finish</p>
+                <p className="font-semibold text-red-300">
+                  {lastError.connection ? `Could not connect to ${lastError.device}` : `The last scan on ${lastError.device} did not finish`}
+                </p>
                 <button type="button" id="btn-dismiss-error" onClick={onDismissError}
                   className="shrink-0 text-zinc-400 hover:text-zinc-200">Dismiss</button>
               </div>

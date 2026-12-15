@@ -19,9 +19,9 @@ limited to 4,096 UTF-16 code units using the shared diagnostic-text bound, and
 collapsed under **Technical details**. Expanded details scroll within a bounded
 panel instead of filling the setup screen.
 
-Discovery runs on entering setup, on Refresh, and when ADB reports that its
-device list changed (plug-in, unplug, authorization), without background
-polling. One `adb track-devices` client runs while the app is open. Its
+Discovery runs on entering Setup or results, on Refresh, and when ADB reports that its
+device list changed (plug-in, unplug, authorization). Open scan results
+also recheck periodically in case the watcher misses an event. One `adb track-devices` client runs while the app is open. Its
 messages carry no device data: a change that differs from the previous list
 re-runs the normal `devices -l` discovery, so readiness always comes from a
 fresh list. The watcher's opening snapshot is a baseline, not a change, and
@@ -39,6 +39,13 @@ displayed snapshot, startup fails; there is no first-device fallback. If it
 vanishes after that check, subsequent `-s` commands still target only that serial
 and fail normally. A model label is display text, never a connection identifier.
 Results show the model and serial that was selected for their session.
+
+If a phone disappears during connection, Setup clears the connection warning
+when discovery sees that phone become ready again. Diagnostics keep the error.
+If a successful device list shows a phone missing or unavailable after a scan,
+its tab shows **Connection lost** and keeps the last results visible. Choose
+**Close results**, reconnect the phone and start a new session from Setup.
+Plugging the cable back in cannot restore the old scanner session.
 
 ## Several phones
 

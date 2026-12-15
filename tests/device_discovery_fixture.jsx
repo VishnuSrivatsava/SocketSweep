@@ -28,7 +28,7 @@ window.__TAURI_INTERNALS__ = {
   },
 };
 function Probe() {
-  model = useDevices(true, addLog);
+  model = useDevices("setup", addLog);
   useEffect(() => { effects++; }, []);
   return <p>{model.loading ? "Checking" : "Finished"}</p>;
 }

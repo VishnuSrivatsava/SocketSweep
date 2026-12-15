@@ -44,7 +44,8 @@ export function ResultScreen({
   duplicateCheck = null,
   onFindDuplicates,
   onCancelDuplicates,
-  busy,
+  busy: working,
+  disconnected = false,
   deviceSerial,
   deviceLabel,
 }: {
@@ -61,9 +62,11 @@ export function ResultScreen({
   onFindDuplicates?: () => Promise<DuplicatePage | null>;
   onCancelDuplicates?: () => void;
   busy: boolean;
+  disconnected?: boolean;
   deviceSerial: string;
   deviceLabel: string;
 }) {
+  const busy = working || disconnected;
   const mapPanelId = useId();
   const [zoomId, setZoomId] = useState(data.root.id);
   const [expanded, setExpanded] = useState(() => new Set([data.root.id]));
@@ -137,7 +140,7 @@ export function ResultScreen({
       {/* Top bar */}
       <header className="flex items-center justify-between gap-3 px-4 py-2 border-b border-zinc-800/80 shrink-0">
         <div className="flex items-center gap-3">
-          <div className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+          <div className={`w-2 h-2 rounded-full ${disconnected ? "bg-red-500" : "bg-emerald-500 animate-pulse"}`} />
           <h1 className="text-base font-semibold text-zinc-200 tracking-tight">SocketSweep</h1>
           <div className="flex items-center text-xs text-zinc-500 font-mono">
             {breadcrumbs.map((crumb, idx) => (
@@ -168,20 +171,30 @@ export function ResultScreen({
             id="btn-rescan"
             disabled={busy} onClick={onRescan}
             className="px-3 py-1.5 rounded-lg text-xs font-medium bg-zinc-800 text-zinc-300
-              hover:bg-zinc-700 hover:text-zinc-100 border border-zinc-700/50"
+              enabled:hover:bg-zinc-700 enabled:hover:text-zinc-100 border border-zinc-700/50
+              disabled:opacity-50 disabled:cursor-not-allowed"
           >
             ↻ Rescan
           </button>
           <button
             id="btn-disconnect"
-            disabled={busy} onClick={onDisconnect}
-            className="px-3 py-1.5 rounded-lg text-xs font-medium bg-zinc-800 text-zinc-400
-              hover:bg-red-950/50 hover:text-red-400 border border-zinc-700/50"
+            disabled={working} onClick={onDisconnect}
+            className={`px-3 py-1.5 rounded-lg text-xs font-medium bg-zinc-800 border border-zinc-700/50
+              disabled:opacity-50 disabled:cursor-not-allowed
+              ${disconnected
+                ? "text-zinc-100 enabled:hover:bg-zinc-700"
+                : "text-zinc-400 enabled:hover:bg-red-950/50 enabled:hover:text-red-400"}`}
           >
-            Disconnect
+            {disconnected ? "Close results" : "Disconnect"}
           </button>
         </div>
       </header>
+
+      {disconnected && (
+        <p role="alert" data-connection-lost className="shrink-0 bg-red-950/60 px-4 py-2 text-xs text-red-200">
+          Connection lost. These are the last scan results. Close results, then reconnect the phone from Setup.
+        </p>
+      )}
 
       {/* One row on wide windows, so the tab strip does not cost the file list a line. */}
       <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 px-4 pt-2 text-xs text-zinc-500">

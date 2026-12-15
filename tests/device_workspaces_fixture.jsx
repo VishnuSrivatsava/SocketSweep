@@ -81,6 +81,7 @@ const fail = (serial, message) => {
   held.reject(message);
 };
 
+let deviceWatch;
 let callbackId = 0;
 const callbacks = new Map();
 // Sends one scan-progress message on a phone's held scan channel.
@@ -95,7 +96,7 @@ window.__TAURI_INTERNALS__ = {
   invoke: async (command, args = {}) => {
     calls.push({ command, args });
     if (command === "list_devices") { await pause(30); return devices; }
-    if (command === "watch_devices") return null;
+    if (command === "watch_devices") { deviceWatch = args.onChange.id; return null; }
     if (command === "check_adb") return "Mock ADB";
     if (command === "acknowledge_scan_progress") return null;
     if (command === "adopt_sessions") {
@@ -198,7 +199,7 @@ void (async () => {
   const optionA = [...$("#android-device").options].find(option => option.value === A);
   check(optionA.disabled && optionA.textContent.includes("Connected"), "Picker did not mark the connected phone");
   choose(A);
-  await waitFor(() => $("#device-status").textContent.includes("This phone is connected"), "No hint for a connected phone");
+  await waitFor(() => $("#device-status").textContent.includes("This phone already has a tab"), "No hint for a connected phone");
   check($("#btn-connect").disabled, "Connect allowed a second session for one phone");
 
   // Phone B opens its own tab; the same model gets serial tails.
@@ -308,6 +309,21 @@ void (async () => {
   "Adoption was not logged");
   tab(B).click();
   await waitFor(() => shown(B) && rowsIn(panel(B)).length === 129, "B's rescanned results did not show");
+  // Keep the ADB watcher silent, as on the Windows laptop.
+  const [removed] = devices.splice(1, 1);
+  await waitFor(() => panel(B).querySelector("[data-connection-lost]"), "An unplug without an ADB event left completed results looking connected");
+  check(panel(B).querySelector("#btn-rescan").disabled && !panel(B).querySelector("#btn-disconnect").disabled
+    && rowsIn(panel(B)).length === 129 && tab(B).querySelector('[role="img"]'), "Disconnected results lost the snapshot or allowed rescan");
+  const rescanStyle = getComputedStyle(panel(B).querySelector("#btn-rescan"));
+  const closeStyle = getComputedStyle(panel(B).querySelector("#btn-disconnect"));
+  check(Number(rescanStyle.opacity) < Number(closeStyle.opacity), "Rescan looked as available as Close results");
+  check(!panel(A).querySelector("#btn-rescan").disabled && !tab(A).querySelector('[role="img"]'), "Unplugging B disabled A");
+  const beforeReplug = calls.length;
+  devices.splice(1, 0, removed);
+  callbacks.get(deviceWatch)({ index: 0, message: null });
+  await waitFor(() => calls.slice(beforeReplug).some(call => call.command === "list_devices"), "Replug missed discovery");
+  await waitFor(() => $("#terminal-log").textContent.includes("change, 2 ready of 3"), "Replug discovery did not finish");
+  check(panel(B).querySelector("#btn-rescan").disabled, "Replug revived a dead session");
   panel(B).querySelector("#btn-disconnect").click();
   await waitFor(() => !tab(B) && selected(setupTab()), "An adopted phone did not disconnect");
   check(!phones[B].session && phones[A].session, "Disconnecting adopted B touched A");
