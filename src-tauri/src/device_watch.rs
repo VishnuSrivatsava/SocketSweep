@@ -41,6 +41,10 @@ pub(super) fn ensure_watching(adb: &Path) {
     };
     let spawned = std::thread::Builder::new().name("adb-track-devices".into()).spawn(move || {
         crate::devices::wait_for_server_start();
+        if STOPPED.load(Ordering::SeqCst) {
+            RUNNING.store(false, Ordering::SeqCst);
+            return;
+        }
         let changed = |list: &[u8]| {
             if is_change(&mut LAST_LIST.lock().unwrap_or_else(PoisonError::into_inner), list) { notify(); }
         };
@@ -86,18 +90,23 @@ fn stop_with(slot: &Mutex<Option<Child>>, stopped: &AtomicBool) {
 /// Runs one `track-devices` client until it ends, calling `changed` with each
 /// device-list message. Messages are a 4-digit hex length and that many bytes.
 fn track(mut command: Command, slot: &Mutex<Option<Child>>, stopped: &AtomicBool, mut changed: impl FnMut(&[u8])) -> Result<(), String> {
-    let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())
-        .spawn().map_err(|e| format!("cannot start adb track-devices: {e}"))?;
-    let mut stdout = child.stdout.take().ok_or("adb track-devices has no output")?;
-    {
+    // Check `stopped` and publish the spawned child under `slot` so `stop_with`
+    // cannot observe an empty slot while a child is being spawned.
+    let mut stdout = {
         let mut guard = slot.lock().unwrap_or_else(PoisonError::into_inner);
         if stopped.load(Ordering::SeqCst) {
-            let _ = child.kill();
-            let _ = child.wait();
             return Ok(());
         }
+        let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())
+            .spawn().map_err(|e| format!("cannot start adb track-devices: {e}"))?;
+        let Some(stdout) = child.stdout.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("adb track-devices has no output".into());
+        };
         *guard = Some(child);
-    }
+        stdout
+    };
     let result = (|| {
         let mut header = [0_u8; 4];
         let mut body = Vec::new();
@@ -181,5 +190,19 @@ mod tests {
         stop_with(&SLOT, &STOPPED);
         watcher.join().unwrap().unwrap();
         assert!(started.elapsed() < Duration::from_secs(5), "stop waited for the client to exit by itself");
+    }
+
+    #[test]
+    fn stopped_before_track_never_spawns_client() {
+        let slot = Mutex::new(None);
+        let stopped = AtomicBool::new(true);
+        let dir = std::env::temp_dir().join(format!("socketsweep-watch-{}", crate::new_random_id().unwrap()));
+        std::fs::create_dir(&dir).unwrap();
+        let marker = dir.join("spawned");
+        let command = shell(&format!("touch '{}'", marker.display()));
+        track(command, &slot, &stopped, |_| {}).unwrap();
+        assert!(!marker.exists(), "stopped watcher still spawned its command");
+        assert!(slot.lock().unwrap().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
