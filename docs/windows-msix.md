@@ -45,7 +45,12 @@ second app must find that baseline and report the expected delta. This exercises
 the packaged app data directory and real history persistence without phone
 hardware. The fixture packages are kept out of the tester download.
 
-For a Store upload build, use `-StoreUpload -Version <release-version> -OutDir msix-upload` from a checkout with the release version recorded in the source. This switches to the Partner Center identity and produces an unsigned package. Before submission, publish the matching source and give the Store listing a link to it. The package includes `LICENSE` and `SOURCE.txt` with the exact commit. Test artifacts also include a Git archive of that commit alongside the packages.
+For a Store upload build, use `-StoreUpload -Version <release-version> -OutDir msix-upload` from a checkout with the release version recorded in the source. This switches to the Partner Center identity and produces an unsigned package. Before submission, publish the matching source and give the Store listing a link to it. The package includes `LICENSE` and `SOURCE.txt` with the exact commit. The build puts a Git archive of that commit alongside the packages.
+
+On the pilot PR, Windows CI checks an unsigned x64 package with the reserved
+Store identity and a trial version of 1.8.2.0, along with its matching source
+archive. This checks package structure and identity before Partner Center
+certification. Use only the signed test packages for local install testing.
 
 ## Windows Platform-Tools notices
 

@@ -82,7 +82,7 @@ SocketSweep is distributed under the GNU General Public License, version 3.
 Corresponding source, including the build and packaging scripts:
 https://github.com/VishnuSrivatsava/SocketSweep/tree/$revision
 
-For a CI test build, socketsweep-source.zip in the same artifact contains
+socketsweep-source.zip alongside the package contains
 the source of that exact revision.
 "@ | Set-Content -LiteralPath (Join-Path $layout "SOURCE.txt") -Encoding utf8
 
@@ -123,11 +123,11 @@ the source of that exact revision.
 
   if ($certificate) {
     Export-Certificate -Cert $certificate -FilePath (Join-Path $outPath "SocketSweep_test.cer") | Out-Null
-    if (-not $HistoryTestExe) {
-      $sourceArchive = Join-Path $outPath "socketsweep-source.zip"
-      git -C $repo archive --format=zip --output $sourceArchive $revision
-      if ($LASTEXITCODE -ne 0) { throw "Cannot archive the corresponding source" }
-    }
+  }
+  if (-not $HistoryTestExe) {
+    $sourceArchive = Join-Path $outPath "socketsweep-source.zip"
+    git -C $repo archive --format=zip --output $sourceArchive $revision
+    if ($LASTEXITCODE -ne 0) { throw "Cannot archive the corresponding source" }
   }
 } finally {
   if ($certificate) { Remove-Item "Cert:\CurrentUser\My\$($certificate.Thumbprint)" }
