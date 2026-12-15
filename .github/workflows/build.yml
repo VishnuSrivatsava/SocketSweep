@@ -453,25 +453,40 @@ jobs:
           & src-tauri/windows/msix/build-msix.ps1 -Version 1.0.0 -UpgradeVersion 1.0.1 -OutDir msix-out
           & src-tauri/windows/msix/test-msix.ps1 -Version 1.0.0 -UpgradeVersion 1.0.1 -OutDir msix-out
 
-      # Use a trial version for the Store identity preflight on the pilot PR.
+      # Use the trial identity version on the pilot PR and the release version on the approved tag.
       - name: Build Store identity MSIX (x64)
-        if: matrix.platform == 'windows' && github.head_ref == 'msix-test'
+        if: matrix.platform == 'windows' && (github.head_ref == 'msix-test' || github.ref == 'refs/tags/v1.9.0')
+        id: store_msix
         shell: pwsh
         run: |
-          & src-tauri/windows/msix/build-msix.ps1 -StoreUpload -Version 1.8.2 -OutDir msix-store-preflight
+          $version = "1.8.2"
+          if ($env:GITHUB_REF_TYPE -eq "tag") {
+            $version = $env:GITHUB_REF_NAME.Substring(1)
+
+            # Tauri already embedded the tag version. Restore the two
+            # generated version files before archiving the tagged source.
+            git restore -- package.json src-tauri/tauri.conf.json
+            if ($LASTEXITCODE -ne 0) { throw "Could not restore the tag source files" }
+          }
+          & src-tauri/windows/msix/build-msix.ps1 -StoreUpload -Version $version -OutDir msix-store
+          "version=$version" >> $env:GITHUB_OUTPUT
 
       - name: Verify Store identity MSIX (x64)
-        if: matrix.platform == 'windows' && github.head_ref == 'msix-test'
+        if: steps.store_msix.outputs.version != ''
+        env:
+          STORE_MSIX_VERSION: ${{ steps.store_msix.outputs.version }}
         shell: python {0}
         run: |
+          from os import environ
           from pathlib import Path
           from subprocess import check_output
           from xml.etree import ElementTree
           from zipfile import ZipFile
 
-          out = Path("msix-store-preflight")
+          out = Path("msix-store")
+          version = environ["STORE_MSIX_VERSION"]
           revision = check_output(["git", "rev-parse", "HEAD"], text=True).strip()
-          with ZipFile(out / "SocketSweep_1.8.2_x64_store-upload.msix") as package:
+          with ZipFile(out / f"SocketSweep_{version}_x64_store-upload.msix") as package:
               if package.testzip() is not None:
                   raise SystemExit("Store MSIX contains a corrupt file")
               manifest = ElementTree.fromstring(package.read("AppxManifest.xml"))
@@ -479,7 +494,7 @@ jobs:
                   "Name": "VishnuSrivatsava.SocketSweep",
                   "Publisher": "CN=B07ABFAD-050D-4E30-B879-DF8887CC8B10",
                   "ProcessorArchitecture": "x64",
-                  "Version": "1.8.2.0",
+                  "Version": f"{version}.0",
               }
               if manifest.find("{*}Identity").attrib != expected_identity:
                   raise SystemExit("Store MSIX identity mismatch")
@@ -502,14 +517,14 @@ jobs:
                   raise SystemExit("Source archive does not match the build")
           print(f"Verified unsigned x64 Store identity MSIX and source for {revision}")
 
-      - name: Upload verified Store preflight MSIX
-        if: matrix.platform == 'windows' && github.head_ref == 'msix-test'
+      - name: Upload verified Store MSIX
+        if: steps.store_msix.outputs.version != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: msix-store-preflight-x64
+          name: msix-store-${{ steps.store_msix.outputs.version }}-x64
           path: |
-            msix-store-preflight/SocketSweep_1.8.2_x64_store-upload.msix
-            msix-store-preflight/socketsweep-source.zip
+            msix-store/SocketSweep_${{ steps.store_msix.outputs.version }}_x64_store-upload.msix
+            msix-store/socketsweep-source.zip
           if-no-files-found: error
           retention-days: 30
 

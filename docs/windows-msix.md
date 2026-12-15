@@ -61,3 +61,7 @@ The workflow pins and verifies Google's r37.0.1 Windows archive. All three Windo
 - `AdbWinUsbApi.dll` maps to the AOSP [AdbWinUsbApi module](https://android.googlesource.com/platform/development/+/57af4d93d/host/windows/Android.bp) and [WinUSB API source](https://android.googlesource.com/platform/development/+/57af4d93d/host/windows/usb/winusb/), under Apache-2.0.
 
 The module definitions identify the upstream licenses. The older AOSP prebuilt DLLs at that revision have different hashes from the r37.0.1 DLLs. The official archive and its original notice identify the distribution used by this build.
+
+The `v1.9.0` tag workflow also builds and checks the unsigned x64 Store MSIX
+from that tag. Download `msix-store-1.9.0-x64` from the tag run for Partner
+Center. It is a separate artifact from the public GitHub installers.
