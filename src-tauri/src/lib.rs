@@ -81,6 +81,68 @@ fn invalidate_all_scans() {
 static SESSIONS: Mutex<BTreeMap<String, session::Session>> = Mutex::new(BTreeMap::new());
 const MAX_CONCURRENT_SESSIONS: usize = 8;
 
+/// Set when the last window closes (`RunEvent::Exit`) so in-flight session
+/// startup aborts and cleans up instead of leaking its ADB helper child.
+pub(crate) struct ShutdownState {
+    shutting_down: AtomicBool,
+    in_flight: (Mutex<usize>, std::sync::Condvar),
+}
+
+impl ShutdownState {
+    const fn new() -> Self {
+        Self {
+            shutting_down: AtomicBool::new(false),
+            in_flight: (Mutex::new(0), std::sync::Condvar::new()),
+        }
+    }
+
+    fn is_shutting_down(&self) -> bool {
+        self.shutting_down.load(Ordering::SeqCst)
+    }
+
+    fn begin(&self) {
+        self.shutting_down.store(true, Ordering::SeqCst);
+    }
+
+    fn enter(&self) -> Result<InitGuard<'_>, String> {
+        let mut count = self.in_flight.0.lock().map_err(|_| "Session state is unavailable")?;
+        if self.is_shutting_down() {
+            return Err("SocketSweep is closing.".into());
+        }
+        *count += 1;
+        Ok(InitGuard(self))
+    }
+
+    fn wait_for_in_flight(&self, timeout: Duration) {
+        let deadline = std::time::Instant::now() + timeout;
+        let Ok(mut count) = self.in_flight.0.lock() else { return };
+        while *count > 0 {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            let Ok((next, _)) = self.in_flight.1.wait_timeout(count, left) else { return };
+            count = next;
+        }
+    }
+}
+
+struct InitGuard<'a>(&'a ShutdownState);
+impl Drop for InitGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut count) = self.0.in_flight.0.lock() {
+            *count = count.saturating_sub(1);
+            self.0.in_flight.1.notify_all();
+        }
+    }
+}
+
+static APP_SHUTDOWN: ShutdownState = ShutdownState::new();
+
+pub(crate) fn is_shutting_down() -> bool {
+    APP_SHUTDOWN.is_shutting_down()
+}
+
 /// Keeps one phone's connection changes, scans and deletes in order across
 /// async commands, without making other phones wait. Locks are created on
 /// demand and never removed: a lock that outlives its session still orders a
@@ -205,6 +267,16 @@ fn adb_with_input(adb_path: &std::path::Path, args: &[&str], input: Option<&[u8]
 }
 
 fn adb_with_input_timeout(adb_path: &std::path::Path, args: &[&str], input: Option<&[u8]>, timeout: Duration) -> Result<String, String> {
+    adb_with_input_timeout_cancellable(adb_path, args, input, timeout, false)
+}
+
+pub(crate) fn adb_with_input_timeout_cancellable(
+    adb_path: &std::path::Path,
+    args: &[&str],
+    input: Option<&[u8]>,
+    timeout: Duration,
+    cancel_on_shutdown: bool,
+) -> Result<String, String> {
     use std::sync::mpsc::{sync_channel, Receiver};
     use std::time::Instant;
     const LIMIT: usize = 256 * 1024;
@@ -212,6 +284,7 @@ fn adb_with_input_timeout(adb_path: &std::path::Path, args: &[&str], input: Opti
     // empty pipe's capacity; a blocked child cannot stall a large stdin write.
     if input.is_some_and(|bytes| bytes.len() > 128) { return Err("ADB input exceeds limit".into()); }
     if timeout.is_zero() { return Err("ADB command timed out".into()); }
+    if cancel_on_shutdown && is_shutting_down() { return Err("SocketSweep is closing.".into()); }
     let deadline = Instant::now() + timeout;
     let mut child = adb_command(adb_path).args(args)
         .stdin(if input.is_some() { std::process::Stdio::piped() } else { std::process::Stdio::null() })
@@ -236,6 +309,7 @@ fn adb_with_input_timeout(adb_path: &std::path::Path, args: &[&str], input: Opti
         }
         let status = loop {
             if let Some(status) = child.try_wait().map_err(|e| format!("Cannot wait for ADB: {e}"))? { break status; }
+            if cancel_on_shutdown && is_shutting_down() { return Err("SocketSweep is closing.".into()); }
             if Instant::now() >= deadline { return Err("ADB command timed out. Reconnect your device and retry.".into()); }
             std::thread::sleep(Duration::from_millis(10));
         };
@@ -406,6 +480,7 @@ fn watch_devices(app: tauri::AppHandle, on_change: Channel<()>) -> Result<(), St
 
 #[tauri::command(async)]
 fn init_daemon(app: tauri::AppHandle, serial: String, root_mode: Option<bool>) -> Result<String, String> {
+    let _init_guard = APP_SHUTDOWN.enter()?;
     lock_operation!(&serial);
     let adb_path = get_bundled_binary(&app, "adb")?;
     let daemon = get_bundled_binary(&app, "daemon")?;
@@ -464,8 +539,11 @@ fn require_new_hardware(
 
 /// Publishes a started session. A serial that was taken or a full registry
 /// in the meantime drops (and so cleans up) the new session instead.
-fn publish_session(serial: String, session: session::Session) -> Result<(), String> {
+fn publish_session_with(serial: String, session: session::Session, shutdown: &ShutdownState) -> Result<(), String> {
     let mut sessions = sessions()?;
+    if shutdown.is_shutting_down() {
+        return Err("SocketSweep is closing.".into());
+    }
     if sessions.contains_key(&serial) {
         return Err(format!("{serial} is already connected in SocketSweep."));
     }
@@ -476,6 +554,10 @@ fn publish_session(serial: String, session: session::Session) -> Result<(), Stri
     require_new_hardware(&sessions, &serial, hardware.as_deref())?;
     sessions.insert(serial, session);
     Ok(())
+}
+
+fn publish_session(serial: String, session: session::Session) -> Result<(), String> {
+    publish_session_with(serial, session, &APP_SHUTDOWN)
 }
 
 // Cancellation deliberately bypasses the operation lock: otherwise it would
@@ -1721,9 +1803,11 @@ pub fn run() {
         .expect("error while building tauri application")
         .run(|_, event| {
             if matches!(event, tauri::RunEvent::Exit) {
+                APP_SHUTDOWN.begin();
                 device_watch::stop();
                 cancel_orphaned_transfers();
                 clear_sessions();
+                APP_SHUTDOWN.wait_for_in_flight(Duration::from_secs(5));
             }
         });
 }
@@ -2000,5 +2084,28 @@ mod tests {
         assert!(decode_daemon_response(b"{\"path\":\"/sdcard/report\xff\"}".to_vec()).is_err());
         assert_eq!(decode_daemon_response("{\"path\":\"/sdcard/写真\"}\n".as_bytes().to_vec()).unwrap(),
             "{\"path\":\"/sdcard/写真\"}");
+    }
+
+    #[test]
+    fn shutdown_rejects_new_and_late_sessions_and_waits_for_in_flight_inits() {
+        let _globals = TEST_GLOBALS.lock().unwrap();
+        let _sessions_reset = SessionsReset;
+        static STATE: ShutdownState = ShutdownState::new();
+
+        let guard = STATE.enter().unwrap();
+        STATE.begin();
+        assert!(STATE.enter().is_err(), "new init entered after shutdown");
+        assert!(publish_session_with("late-serial".into(), fixture("late-serial", None), &STATE).is_err());
+        assert!(!sessions().unwrap().contains_key("late-serial"));
+
+        let waiter = std::thread::spawn(move || {
+            let started = std::time::Instant::now();
+            STATE.wait_for_in_flight(Duration::from_secs(2));
+            started.elapsed()
+        });
+        std::thread::sleep(Duration::from_millis(60));
+        drop(guard);
+        let elapsed = waiter.join().unwrap();
+        assert!(elapsed >= Duration::from_millis(40) && elapsed < Duration::from_secs(1), "{elapsed:?}");
     }
 }
