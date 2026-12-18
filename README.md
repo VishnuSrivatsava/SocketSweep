@@ -36,7 +36,8 @@ screenshot above took 13.7 seconds.
 
 | Platform | Files |
 | --- | --- |
-| Windows (x64, ARM64) | `.exe` installer, `.msi` |
+| Windows (x64) | [Microsoft Store](https://apps.microsoft.com/detail/9nzm7khhsd1n), `.exe` installer, `.msi` |
+| Windows (ARM64) | `.exe` installer, `.msi` |
 | macOS 13.3+ (Apple Silicon, Intel) | `.dmg` |
 | Linux | AppImage, `.deb` |
 
