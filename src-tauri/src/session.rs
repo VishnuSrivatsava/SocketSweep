@@ -780,6 +780,7 @@ mod tests {
                 let (mut session, _) =
                     Session::start(adb.clone(), &arm64, "selected".into(), false).unwrap();
                 assert!(ping(&session).contains("\"status\":\"ok\""));
+                assert!(session.connection().upload_folders);
                 let calls = fs::read_to_string(adb.parent().unwrap().join("calls.jsonl")).unwrap();
                 let push = calls
                     .lines()
