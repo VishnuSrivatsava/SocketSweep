@@ -7,6 +7,9 @@
     <img src="https://img.shields.io/badge/license-GPL--3.0-blue" alt="License: GPL-3.0" />
     <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey" alt="Windows, macOS and Linux" />
   </p>
+  <p>
+    <a href="https://apps.microsoft.com/detail/9nzm7khhsd1n"><img src="https://get.microsoft.com/images/en-us%20dark.svg" alt="Get SocketSweep from the Microsoft Store" width="200" /></a>
+  </p>
   <img src="assets/tree.png" alt="SocketSweep showing the storage map and folder sizes of a Galaxy S24 Ultra" width="85%" />
 </div>
 
@@ -41,7 +44,14 @@ screenshot above took 13.7 seconds.
 | macOS 13.3+ (Apple Silicon, Intel) | `.dmg` |
 | Linux | AppImage, `.deb` |
 
-Get them from the [latest release](https://github.com/VishnuSrivatsava/SocketSweep/releases/latest).
+Get standalone installers from the [latest release](https://github.com/VishnuSrivatsava/SocketSweep/releases/latest).
+
+To install the Microsoft Store version on Windows x64 using WinGet:
+
+```powershell
+winget install --id 9NZM7KHHSD1N --source msstore
+```
+
 Your phone needs Android 12 or newer. See [install notes](docs/install.md)
 for opening the app on macOS the first time, AppImage updates, Arch Linux and
 Windows upgrades.
