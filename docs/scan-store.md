@@ -12,7 +12,7 @@ Diagnostics start collapsed; open **Diagnostics** to inspect the retained log.
 `get_scan_view` accepts a generation, revision, node ID and optional cursor.
 It returns the current node, exact path, breadcrumbs, up to 128 children, and
 previous/next cursors. Directory indexes sort by size descending, name, then
-stable ID. Cursor seeks use `BTreeSet` ranges instead of walking earlier pages.
+stable ID. Default-order cursor seeks binary-search a sorted `Vec<u32>` child index instead of walking earlier pages; custom sorted or age-filtered views build that folder's list per request and locate the cursor linearly.
 All entries remain reachable; there is no silent 500-entry cutoff.
 
 An optional `options` object changes the list, not the chart: `sort` is `size`
