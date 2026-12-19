@@ -406,6 +406,7 @@ mod tests {
                 serial: "fixture-device".into(),
                 read_only: false,
                 scan_directory_errors: false,
+                upload_folders: false,
                 hardware_serial: None,
             };
             let server = std::thread::spawn(move || {

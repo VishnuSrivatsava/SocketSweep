@@ -341,7 +341,7 @@ fn read_folder(path: &Path, name: String, relative: usize, depth: usize, totals:
 }
 
 /// Measures every picked or dropped path before the first byte moves.
-fn read_items(paths: &[PathBuf]) -> Result<(Vec<Item>, Totals), String> {
+fn read_items(paths: &[PathBuf], upload_folders: bool) -> Result<(Vec<Item>, Totals), String> {
     let mut totals = Totals::default();
     let mut items = Vec::with_capacity(paths.len());
     for path in paths {
@@ -349,6 +349,9 @@ fn read_items(paths: &[PathBuf]) -> Result<(Vec<Item>, Totals), String> {
         // A picked item is what the user chose, so a link to it is followed.
         let metadata = std::fs::metadata(path).map_err(|e| format!("Cannot read {name}: {e}"))?;
         if metadata.is_dir() {
+            if !upload_folders {
+                return Err("The connected daemon does not support folder uploads. Rebuild or update SocketSweep and reconnect.".into());
+            }
             items.push(Item::Folder(read_folder(path, name.clone(), name.len(), 1, &mut totals)?));
         } else if metadata.is_file() {
             let file = local_file(path, name, &metadata)?;
@@ -471,6 +474,7 @@ pub(crate) fn run_upload(
     plan: &crate::scan_store::UploadPlan,
     paths: &[PathBuf],
     binding: &SessionBinding,
+    upload_folders: bool,
     upload_id: &str,
     cancelled: &AtomicBool,
     progress_pending: &AtomicBool,
@@ -485,7 +489,7 @@ pub(crate) fn run_upload(
     }
     let folder = plan.folder.trim_end_matches('/');
     // Every file and folder is measured before the first byte moves.
-    let (items, totals) = read_items(paths)?;
+    let (items, totals) = read_items(paths, upload_folders)?;
     if totals.files == 0 && totals.folders == 0 {
         return Err("There is nothing to upload.".into());
     }
@@ -647,7 +651,7 @@ mod tests {
         let pending = AtomicBool::new(false);
         let sink = |_progress: ExportProgress| Ok(());
         let _ = phone.refuse;
-        run_upload(&plan(), files, &phone.binding(), id, cancelled, &pending, &sink, &|| Ok(()))
+        run_upload(&plan(), files, &phone.binding(), true, id, cancelled, &pending, &sink, &|| Ok(()))
     }
 
     #[test]
@@ -735,8 +739,35 @@ mod tests {
     fn upload_with(phone: &Phone, paths: &[PathBuf], recheck: &dyn Fn() -> Result<(), String>) -> Result<serde_json::Value, String> {
         let pending = AtomicBool::new(false);
         let sink = |_progress: ExportProgress| Ok(());
-        run_upload(&plan(), paths, &phone.binding(), "upload-tree", &AtomicBool::new(false), &pending, &sink, recheck)
+        run_upload(&plan(), paths, &phone.binding(), true, "upload-tree", &AtomicBool::new(false), &pending, &sink, recheck)
             .map(|result| serde_json::from_str(&result).unwrap())
+    }
+
+    #[test]
+    fn unsupported_folder_upload_refuses_the_entire_batch_before_transfer() {
+        let local = temp_dir("unsupported-folder");
+        let folder = local.join("folder");
+        // A folder exceeding the traversal depth must still fail on the
+        // missing capability before its contents are inspected.
+        let deep = (0..=MAX_UPLOAD_DEPTH).fold(folder.clone(), |path, _| path.join("d"));
+        std::fs::create_dir_all(deep).unwrap();
+        let file = local.join("file.txt");
+        std::fs::write(&file, b"contents").unwrap();
+        let phone = Phone::start(&[], None, None);
+        let original_folders = phone.folders.lock().unwrap().clone();
+        let pending = AtomicBool::new(false);
+        let cancelled = AtomicBool::new(false);
+        let sink = |_| Ok(());
+        let upload = |paths: &[PathBuf]| {
+            run_upload(&plan(), paths, &phone.binding(), false, "upload-legacy", &cancelled, &pending, &sink, &|| Ok(()))
+        };
+        let error = upload(&[file.clone(), folder]).unwrap_err();
+        assert!(error.contains("does not support folder uploads"));
+        assert!(phone.files.lock().unwrap().is_empty());
+        assert_eq!(*phone.folders.lock().unwrap(), original_folders);
+        assert!(upload(&[file]).is_ok());
+        assert_eq!(phone.files.lock().unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(local);
     }
 
     #[test]
