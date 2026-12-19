@@ -419,6 +419,7 @@ struct DaemonStatus {
     protocol_version: Option<u32>,
     scan_stream_version: Option<u32>,
     scan_directory_errors: Option<bool>,
+    upload_folders: Option<bool>,
     uid: Option<u32>,
     read_only: Option<bool>,
 }
@@ -1370,7 +1371,7 @@ async fn upload_into(
         UploadSource::Drop => Some(claim_drop()?),
         UploadSource::Pick { .. } => None,
     };
-    let (plan, binding) = {
+    let (plan, binding, upload_folders) = {
         let stores = scan_stores()?;
         let catalog = stores.get(&serial).ok_or(NO_SCAN_FOR_DEVICE)?;
         let plan = catalog.prepare_upload(&generation, revision, node_id)?;
@@ -1383,6 +1384,7 @@ async fn upload_into(
                 address: connection.address,
                 read_only: connection.read_only,
             },
+            connection.upload_folders,
         )
     };
     if binding.read_only {
@@ -1434,6 +1436,7 @@ async fn upload_into(
         &plan,
         &paths,
         &binding,
+        upload_folders,
         &upload_id,
         &cancelled,
         &progress_pending,
@@ -1946,6 +1949,14 @@ mod tests {
         assert_eq!(calls, ["shell id -u", "shell su -c 'id -u'"]);
         assert!(select_privilege(true, |_| Ok("2000\n".into())).is_err());
         assert!(select_privilege(true, |_| Err("permission denied".into())).is_err());
+    }
+
+    #[test]
+    fn folder_upload_capability_requires_explicit_advertisement() {
+        for (suffix, expected) in [("", None), (",\"upload_folders\":false", Some(false)), (",\"upload_folders\":true", Some(true))] {
+            let response = format!("{{\"status\":\"ok\",\"protocol_version\":6,\"scan_stream_version\":2,\"uid\":2000,\"read_only\":false{suffix}}}");
+            assert_eq!(require_handshake(&response, false).unwrap().upload_folders, expected);
+        }
     }
 
     #[test]

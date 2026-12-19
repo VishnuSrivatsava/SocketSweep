@@ -55,6 +55,7 @@ pub(super) struct Connection {
     pub serial: String,
     pub read_only: bool,
     pub scan_directory_errors: bool,
+    pub upload_folders: bool,
     /// The phone's own `ro.serialno`, when it reports a usable one. The same
     /// phone over USB and Wi-Fi has two ADB serials but one hardware serial.
     pub hardware_serial: Option<String>,
@@ -70,7 +71,7 @@ impl Connection {
         serial: String,
         read_only: bool,
     ) -> Self {
-        Self { address, token, serial, read_only, scan_directory_errors: true, hardware_serial: None }
+        Self { address, token, serial, read_only, scan_directory_errors: true, upload_folders: true, hardware_serial: None }
     }
 }
 
@@ -259,6 +260,7 @@ impl Session {
                 serial,
                 read_only: false,
                 scan_directory_errors: false,
+                upload_folders: false,
                 hardware_serial: None,
             },
             scan_root: None,
@@ -496,6 +498,7 @@ impl Session {
         let handshake = require_handshake(&pong, root_mode)?;
         self.connection.read_only = handshake.read_only.unwrap();
         self.connection.scan_directory_errors = handshake.scan_directory_errors == Some(true);
+        self.connection.upload_folders = handshake.upload_folders == Some(true);
         Ok(format!(
             "{{\"daemon_pid\":\"{}\",\"ping_response\":{pong}}}",
             ready.pid

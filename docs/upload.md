@@ -119,7 +119,9 @@ codes: `exists`, `no_space`, `too_large`, `invalid_name`, `invalid_path`,
 `unsupported`, `upload_disabled` and `invalid_request`.
 
 The second creates one new folder, for folder uploads. `PING` advertises it
-as `"upload_folders":true`:
+as `"upload_folders":true`. The desktop app rejects a batch containing folders
+before any transfer if the daemon omits this capability or reports false.
+File-only uploads remain available.
 
 ```text
 MKDIR <absolute-path-under-scan-root>
