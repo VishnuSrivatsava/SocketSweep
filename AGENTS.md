@@ -128,7 +128,7 @@ npm run tauri:test-app                  # standalone debug macOS .app
 ## Contracts and conventions
 
 - Rust `generate_handler!` / Serde ↔ TS invoke wrappers and runtime parsers (`src/scanIpc.ts`, `daemonIpc.ts`, `scanView.ts`) ↔ mocked IPC fixtures. Most commands return JSON strings, though some return structured values directly (e.g., `list_devices`, `adopt_sessions`). Never substitute `as` casts for runtime validation (casts are allowed only after validation).
-- Keep shared limits aligned manually: `MAX_BULK_DELETE = 1000` and `MAX_BULK_EXPORT = 1000` in both `src-tauri/src/lib.rs` and `src/scanIpc.ts`.
+- Keep shared limits aligned across Rust and TypeScript. The Rust test `rust_payloads_match_frontend_contracts` runs `tests/check_ipc_contract.mjs` with actual serialized catalog and progress payloads and shared constant values; it requires Node and installed frontend dependencies.
 - C++ command/framing changes ↔ Rust handshake/decoder ↔ protocol docs, `tests/test_daemon.py`, `tests/test_stream_scan.py`, and Rust fixtures, plus daemon rebuild.
 - Formatting (`.editorconfig`): UTF-8, LF, final newline; 2 spaces for JS/TS/JSX/MJS/JSON/CSS/HTML/YAML, 4 spaces for Rust/C++/Python. Keep mechanical formatting separate from behavior changes.
 - TypeScript (`tsconfig.json`): `strict: true`, `noUnusedLocals`, `noUnusedParameters`, `noFallthroughCasesInSwitch`.

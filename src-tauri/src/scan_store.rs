@@ -1436,6 +1436,69 @@ mod tests {
         }
         entries
     }
+    #[test]
+    fn rust_payloads_match_frontend_contracts() {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+
+        // Exercise the normal stream decoder and catalog serializers with a
+        // directory wide enough to hit the view, largest-file and search limits.
+        let file_count = PAGE_SIZE.max(MAX_LARGEST_FILES).max(MAX_SEARCH_RESULTS) + 2;
+        let mut entries = vec![entry(0, None, "sdcard", "directory", 0, true)];
+        for id in 1..=file_count {
+            entries.push(timed(entry(id, Some(0), &format!("file-{id}.jpg"), "file", 12, true), 1));
+        }
+        let mut store = Catalog::new(rooted_fixture("/sdcard", &entries, false), "contract-generation".into())
+            .for_device("contract-phone".into());
+        let generation = "contract-generation";
+        store.store_duplicates(generation, DuplicateSet {
+            groups: vec![vec![1, 2]], changed: 0, unavailable: 0,
+        }).unwrap();
+
+        let payload = json!({
+            "limits": {
+                "MAX_BULK_DELETE": crate::MAX_BULK_DELETE,
+                "MAX_BULK_EXPORT": crate::MAX_BULK_EXPORT,
+                "MAX_SEARCH_RESULTS": MAX_SEARCH_RESULTS,
+                "MAX_SEARCH_QUERY_BYTES": MAX_SEARCH_QUERY_BYTES,
+                "MAX_DUPLICATE_GROUPS": MAX_DUPLICATE_GROUPS,
+                "MAX_DUPLICATE_COPIES_LISTED": MAX_DUPLICATE_COPIES_LISTED,
+                "MAX_CLEANUP_ITEMS": cleanup::MAX_CLEANUP_ITEMS,
+            },
+            "file_count": file_count,
+            "page_size": PAGE_SIZE,
+            "largest_limit": MAX_LARGEST_FILES,
+            "summary": store.summary_json().unwrap(),
+            "view": store.view_json(generation, 0, 0, None).unwrap(),
+            "detail": store.detail_json(generation, 0, 1).unwrap(),
+            "largest": store.largest_json(generation, 0, MAX_LARGEST_FILES).unwrap(),
+            "search": store.search_json(generation, 0, "file-", 0, None).unwrap(),
+            "file_types": store.file_types_json(generation, 0).unwrap(),
+            "app_usage": store.app_usage_json(generation, 0, 0, AppUsageSort::PackageId).unwrap(),
+            "cleanup": store.cleanup_json(generation, 0).unwrap(),
+            "duplicates": store.duplicates_json(generation, 0, 0).unwrap(),
+            "export_progress": crate::export::ExportProgress {
+                export_id: "contract-export".into(), stage: "transferring", bytes_copied: 3,
+                total_bytes: 12, item: Some(1), items: Some(2),
+            },
+            "scan_progress": crate::ScanProgress {
+                scan_id: "contract-scan".into(),
+                progress: scan_stream::Progress {
+                    files: 1, directories: 1, total_size: 12, recent_names: vec!["file-1.jpg".into()],
+                },
+            },
+        });
+        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let mut child = Command::new("node")
+            .arg(repo.join("tests/check_ipc_contract.mjs"))
+            .current_dir(repo)
+            .stdin(Stdio::piped())
+            .spawn()
+            .expect("Node.js is required for the IPC contract test");
+        child.stdin.take().unwrap().write_all(payload.to_string().as_bytes()).unwrap();
+        assert!(child.wait().unwrap().success(), "Rust IPC payloads or limits do not match the frontend");
+    }
+
     fn value(raw: Result<String, String>) -> Value {
         serde_json::from_str(&raw.unwrap()).unwrap()
     }
