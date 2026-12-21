@@ -1,5 +1,6 @@
-# Builds an x64 MSIX from an existing release Tauri build (#222).
+# Builds an x64 or ARM64 MSIX from an existing release Tauri build (#222).
 param(
+  [ValidateSet("x64", "arm64")] [string]$Architecture = "x64",
   [Parameter(Mandatory)] [string]$Version,
   [string]$UpgradeVersion,
   [switch]$StoreUpload,
@@ -8,6 +9,7 @@ param(
 )
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
+$Architecture = $Architecture.ToLowerInvariant()
 
 if ($StoreUpload -and $UpgradeVersion) {
   throw "UpgradeVersion is only for test packages"
@@ -41,12 +43,36 @@ if ($StoreUpload) {
 }
 
 $root = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path # src-tauri
-$appBinary = Join-Path $root "target\release\SocketSweep.exe"
+$targetDir = Join-Path $root "target"
+if ($Architecture -eq "arm64") {
+  $targetDir = Join-Path $targetDir "aarch64-pc-windows-msvc"
+}
+$appBinary = Join-Path $targetDir "release\SocketSweep.exe"
 if ($HistoryTestExe) {
   $appBinary = (Resolve-Path -LiteralPath $HistoryTestExe).Path
   $name = "SocketSweep.HistoryTest"
   $variant = "history-test"
 }
+
+# Refuse mismatched payloads even for locally built or fixture packages.
+function Assert-PeMachine([string]$Path, [int]$Expected) {
+  $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($Path))
+  try {
+    $reader.BaseStream.Position = 0x3c
+    $reader.BaseStream.Position = $reader.ReadUInt32()
+    if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne $Expected) {
+      throw "Unexpected PE architecture in $Path (expected machine $Expected)"
+    }
+  } finally {
+    $reader.Dispose()
+  }
+}
+$machine = if ($Architecture -eq "arm64") { 0xaa64 } else { 0x8664 }
+Assert-PeMachine $appBinary $machine
+foreach ($file in "adb.exe", "AdbWinApi.dll", "AdbWinUsbApi.dll") {
+  Assert-PeMachine (Join-Path $root "bin\$file") 0x014c
+}
+
 $repo = Split-Path -Parent $root
 $revision = git -C $repo rev-parse HEAD
 if ($LASTEXITCODE -ne 0 -or $revision -notmatch '^[0-9a-f]{40}$') {
@@ -94,12 +120,27 @@ the source of that exact revision.
   $template = Get-Content -Raw (Join-Path $PSScriptRoot "AppxManifest.xml")
   $template = $template.Replace("{{NAME}}", $name).Replace("{{PUBLISHER}}", $publisher)
   $template = $template.Replace("{{PUBLISHER_DISPLAY_NAME}}", $publisherDisplayName)
-  $kit = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\makeappx.exe" |
-    Sort-Object FullName | Select-Object -Last 1
-  if (-not $kit) { throw "makeappx.exe not found in the Windows SDK" }
-  $sdkBin = $kit.DirectoryName
+  $template = $template.Replace("{{ARCH}}", $Architecture)
+
+  # SDK tools run on the build host. Some ARM runners only have complete x64 kits.
+  $hostArch = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
+  $toolArchs = if ($hostArch -eq "arm64") { "arm64", "x64" } else { "x64" }
+  $sdkBin = $null
+  foreach ($toolArch in $toolArchs) {
+    $kits = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\$toolArch\makeappx.exe" |
+      Sort-Object FullName -Descending
+    foreach ($kit in $kits) {
+      if ((Test-Path (Join-Path $kit.DirectoryName "makepri.exe")) -and
+          ($StoreUpload -or (Test-Path (Join-Path $kit.DirectoryName "signtool.exe")))) {
+        $sdkBin = $kit.DirectoryName
+        break
+      }
+    }
+    if ($sdkBin) { break }
+  }
+  if (-not $sdkBin) { throw "No complete Windows SDK toolset found for $hostArch" }
+  Write-Host "Packaging $Architecture using $sdkBin"
   $makepri = Join-Path $sdkBin "makepri.exe"
-  if (-not (Test-Path -LiteralPath $makepri -PathType Leaf)) { throw "makepri.exe not found in the Windows SDK" }
   & $makepri createconfig /cf $priConfig /dq en-US /o
   if ($LASTEXITCODE -ne 0) { throw "makepri createconfig failed ($LASTEXITCODE)" }
 
@@ -122,7 +163,7 @@ the source of that exact revision.
     Set-Content -LiteralPath (Join-Path $layout "AppxManifest.xml") -Value $manifest -Encoding utf8
     & $makepri new /pr $layout /cf $priConfig /mn (Join-Path $layout "AppxManifest.xml") /in $name /of (Join-Path $layout "resources.pri") /o
     if ($LASTEXITCODE -ne 0) { throw "makepri new failed ($LASTEXITCODE)" }
-    $package = Join-Path $outPath "SocketSweep_${value}_x64_${variant}.msix"
+    $package = Join-Path $outPath "SocketSweep_${value}_${Architecture}_${variant}.msix"
     & (Join-Path $sdkBin "makeappx.exe") pack /o /d $layout /p $package
     if ($LASTEXITCODE -ne 0) { throw "makeappx failed ($LASTEXITCODE)" }
 

@@ -41,6 +41,7 @@ jobs:
             adb_sha256: ee39ad5967e95c2a07f04dbcbde96b1a0c916ba376096db5d2f498b7727a5d1d
           - os: windows-latest
             platform: windows
+            msix_arch: x64
             daemon_platform: windows
             build_args: ""
             installer_artifact: SocketSweep-Windows
@@ -53,6 +54,7 @@ jobs:
           # so the x86 adb.exe sidecar runs under Windows emulation.
           - os: windows-11-arm
             platform: windows-arm64
+            msix_arch: arm64
             daemon_platform: windows
             build_args: --target aarch64-pc-windows-msvc
             installer_artifact: SocketSweep-Windows-arm64
@@ -444,22 +446,21 @@ jobs:
                   if not path.is_file() or path.stat().st_size == 0:
                       raise SystemExit(f"Empty or invalid installer output: {path}")
 
-      # x64 pilot only (#222). Tag builds rewrite version files and produce
-      # the regular release installers. The pilot packages archive clean source.
-      - name: Build and check test MSIX (x64)
-        if: matrix.platform == 'windows' && !startsWith(github.ref, 'refs/tags/')
+      - name: Build and check test MSIX (${{ matrix.msix_arch }})
+        if: runner.os == 'Windows' && !startsWith(github.ref, 'refs/tags/')
         shell: pwsh
         run: |
-          & src-tauri/windows/msix/build-msix.ps1 -Version 1.0.0 -UpgradeVersion 1.0.1 -OutDir msix-out
-          & src-tauri/windows/msix/test-msix.ps1 -Version 1.0.0 -UpgradeVersion 1.0.1 -OutDir msix-out
+          & src-tauri/windows/msix/build-msix.ps1 -Architecture ${{ matrix.msix_arch }} -Version 1.0.0 -UpgradeVersion 1.0.1 -OutDir msix-out
+          & src-tauri/windows/msix/test-msix.ps1 -Architecture ${{ matrix.msix_arch }} -Version 1.0.0 -UpgradeVersion 1.0.1 -OutDir msix-out
 
-      # Use the trial identity version on the pilot PR and the release version on the approved tag.
-      - name: Build Store identity MSIX (x64)
-        if: matrix.platform == 'windows' && (github.head_ref == 'msix-test' || github.ref == 'refs/tags/v1.9.0')
+      # Check unsigned Store packages on both Windows runners. Only release tags use a release version.
+      - name: Build Store identity MSIX (${{ matrix.msix_arch }})
+        if: runner.os == 'Windows'
         id: store_msix
         shell: pwsh
         run: |
-          $version = "1.8.2"
+          $version = "1.0.0"
+          if ($env:GITHUB_REF_TYPE -eq "tag" -and $env:GITHUB_REF_NAME -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') { exit 0 }
           if ($env:GITHUB_REF_TYPE -eq "tag") {
             $version = $env:GITHUB_REF_NAME.Substring(1)
 
@@ -468,12 +469,13 @@ jobs:
             git restore -- package.json src-tauri/tauri.conf.json
             if ($LASTEXITCODE -ne 0) { throw "Could not restore the tag source files" }
           }
-          & src-tauri/windows/msix/build-msix.ps1 -StoreUpload -Version $version -OutDir msix-store
+          & src-tauri/windows/msix/build-msix.ps1 -Architecture ${{ matrix.msix_arch }} -StoreUpload -Version $version -OutDir msix-store
           "version=$version" >> $env:GITHUB_OUTPUT
 
-      - name: Verify Store identity MSIX (x64)
+      - name: Verify Store identity MSIX (${{ matrix.msix_arch }})
         if: steps.store_msix.outputs.version != ''
         env:
+          STORE_MSIX_ARCH: ${{ matrix.msix_arch }}
           STORE_MSIX_VERSION: ${{ steps.store_msix.outputs.version }}
         shell: python {0}
         run: |
@@ -484,16 +486,17 @@ jobs:
           from zipfile import ZipFile
 
           out = Path("msix-store")
+          arch = environ["STORE_MSIX_ARCH"]
           version = environ["STORE_MSIX_VERSION"]
           revision = check_output(["git", "rev-parse", "HEAD"], text=True).strip()
-          with ZipFile(out / f"SocketSweep_{version}_x64_store-upload.msix") as package:
+          with ZipFile(out / f"SocketSweep_{version}_{arch}_store-upload.msix") as package:
               if package.testzip() is not None:
                   raise SystemExit("Store MSIX contains a corrupt file")
               manifest = ElementTree.fromstring(package.read("AppxManifest.xml"))
               expected_identity = {
                   "Name": "VishnuSrivatsava.SocketSweep",
                   "Publisher": "CN=B07ABFAD-050D-4E30-B879-DF8887CC8B10",
-                  "ProcessorArchitecture": "x64",
+                  "ProcessorArchitecture": arch,
                   "Version": f"{version}.0",
               }
               if manifest.find("{*}Identity").attrib != expected_identity:
@@ -515,33 +518,35 @@ jobs:
           with ZipFile(out / "socketsweep-source.zip") as source:
               if source.comment.decode("ascii") != revision or source.testzip() is not None:
                   raise SystemExit("Source archive does not match the build")
-          print(f"Verified unsigned x64 Store identity MSIX and source for {revision}")
+          print(f"Verified unsigned {arch} Store identity MSIX and source for {revision}")
 
       - name: Upload verified Store MSIX
         if: steps.store_msix.outputs.version != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: msix-store-${{ steps.store_msix.outputs.version }}-x64
+          name: msix-store-${{ steps.store_msix.outputs.version }}-${{ matrix.msix_arch }}
           path: |
-            msix-store/SocketSweep_${{ steps.store_msix.outputs.version }}_x64_store-upload.msix
+            msix-store/SocketSweep_${{ steps.store_msix.outputs.version }}_${{ matrix.msix_arch }}_store-upload.msix
             msix-store/socketsweep-source.zip
           if-no-files-found: error
           retention-days: 30
 
-      - name: Verify MSIX scan history survives an upgrade (x64)
-        if: matrix.platform == 'windows' && !startsWith(github.ref, 'refs/tags/')
+      - name: Verify MSIX scan history survives an upgrade (${{ matrix.msix_arch }})
+        if: runner.os == 'Windows' && !startsWith(github.ref, 'refs/tags/')
         shell: pwsh
         run: |
-          cargo build --locked --release --manifest-path src-tauri/Cargo.toml --bin tauri-app --features tauri/custom-protocol,msix-history-test
+          $targetDir = "src-tauri/target"
+          if ("${{ matrix.msix_arch }}" -eq "arm64") { $targetDir += "/aarch64-pc-windows-msvc" }
+          cargo build --locked --release ${{ matrix.build_args }} --manifest-path src-tauri/Cargo.toml --bin tauri-app --features tauri/custom-protocol,msix-history-test
           if ($LASTEXITCODE -ne 0) { throw "Could not build the MSIX history test executable" }
-          & src-tauri/windows/msix/build-msix.ps1 -Version 1.0.0 -UpgradeVersion 1.0.1 -HistoryTestExe src-tauri/target/release/tauri-app.exe -OutDir msix-history
-          & src-tauri/windows/msix/test-history-upgrade.ps1 -OutDir msix-history
+          & src-tauri/windows/msix/build-msix.ps1 -Architecture ${{ matrix.msix_arch }} -Version 1.0.0 -UpgradeVersion 1.0.1 -HistoryTestExe "$targetDir/release/tauri-app.exe" -OutDir msix-history
+          & src-tauri/windows/msix/test-history-upgrade.ps1 -Architecture ${{ matrix.msix_arch }} -OutDir msix-history
 
       - name: Upload test MSIX
-        if: matrix.platform == 'windows' && !startsWith(github.ref, 'refs/tags/')
+        if: runner.os == 'Windows' && !startsWith(github.ref, 'refs/tags/')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: msix-test-x64
+          name: msix-test-${{ matrix.msix_arch }}
           path: |
             msix-out/*.msix
             msix-out/SocketSweep_test.cer
@@ -550,10 +555,10 @@ jobs:
           retention-days: 30
 
       - name: Upload WACK report
-        if: always() && matrix.platform == 'windows' && !startsWith(github.ref, 'refs/tags/')
+        if: always() && runner.os == 'Windows' && !startsWith(github.ref, 'refs/tags/')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: msix-wack-x64
+          name: msix-wack-${{ matrix.msix_arch }}
           path: msix-out/wack-report.xml
           if-no-files-found: ignore
           retention-days: 30

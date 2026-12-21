@@ -1,7 +1,11 @@
 # Launch both fixture versions under their installed MSIX identities.
-param([Parameter(Mandatory)] [string]$OutDir)
+param(
+  [ValidateSet("x64", "arm64")] [string]$Architecture = "x64",
+  [Parameter(Mandatory)] [string]$OutDir
+)
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
+$Architecture = $Architecture.ToLowerInvariant()
 
 $outPath = (Resolve-Path $OutDir).Path
 $name = "SocketSweep.HistoryTest"
@@ -10,8 +14,8 @@ Import-Certificate -FilePath (Join-Path $outPath "SocketSweep_test.cer") -CertSt
 function Invoke-HistoryFixture([string]$Version) {
   $report = Join-Path $outPath "history-$Version.json"
   if (Test-Path -LiteralPath $report) { Remove-Item -LiteralPath $report }
-  Add-AppxPackage -Path (Join-Path $outPath "SocketSweep_${Version}_x64_history-test.msix") -ForceApplicationShutdown
-  $installed = Get-AppxPackage -Name $name | Where-Object { $_.Version -eq "$Version.0" }
+  Add-AppxPackage -Path (Join-Path $outPath "SocketSweep_${Version}_${Architecture}_history-test.msix") -ForceApplicationShutdown
+  $installed = Get-AppxPackage -Name $name | Where-Object { $_.Version -eq "$Version.0" -and $_.Architecture -eq $Architecture }
   if (-not $installed) { throw "$name $Version.0 did not install" }
 
   Start-Process "explorer.exe" "shell:AppsFolder\$($installed.PackageFamilyName)!SocketSweep"

@@ -138,7 +138,7 @@ npm run tauri:test-app                  # standalone debug macOS .app
 - macOS builds universal (`x86_64` + `arm64`, min 13.3) and ad-hoc signs the whole app.
 - Ubuntu 22.04 repacks only `SocketSweep_*.AppImage`, fixing `.DirIcon`, `0755`/`0644` modes, and the final image's `.zsync`.
 - Windows ARM uses emulated x86 `adb.exe` and downloads NDK r29. Keep the 120 s cold ESLint timeout in `tests/lint_gate.test.mjs`.
-- Windows x64 MSIX packaging and upgrade tests live in `src-tauri/windows/msix/`; `msix-history-test` is a CI-only Cargo feature.
+- Windows x64 and ARM64 MSIX packaging and upgrade tests live in `src-tauri/windows/msix/`; `msix-history-test` is a CI-only Cargo feature.
 
 ## Read on demand (`docs/`)
 
