@@ -41,7 +41,12 @@ fn compare(app: &tauri::AppHandle, config: &TestConfig) -> Result<Value, String>
         return Err(format!("Packaged Windows identity unavailable: {status}"));
     }
     let name = String::from_utf16_lossy(&name[..(length - 1) as usize]);
-    if !name.starts_with(&format!("SocketSweep.HistoryTest_{version}_x64__")) {
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => "x64",
+        "aarch64" => "arm64",
+        other => return Err(format!("Unsupported MSIX test architecture: {other}")),
+    };
+    if !name.starts_with(&format!("SocketSweep.HistoryTest_{version}_{arch}__")) {
         return Err(format!("Unexpected installed MSIX identity: {name}"));
     }
 
