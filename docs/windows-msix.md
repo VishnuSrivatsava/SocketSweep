@@ -46,7 +46,11 @@ Use a clean checkout, the Windows SDK, and the [development setup](development.m
 & src-tauri/windows/msix/test-msix.ps1 -Version 1.0.0 -UpgradeVersion 1.0.1 -OutDir msix-out
 ```
 
-The smoke script installs both versions on the runner, launches the upgraded app, checks WebView2, the bundled ADB tracker and shutdown, and requires a passing WACK report. Use a fresh Windows VM or runner for the smoke script.
+The smoke script installs both versions on the runner, launches the upgraded app, checks WebView2, the bundled ADB tracker and shutdown.
+A passing WACK report is required on x64 and whenever the kit is installed.
+The native ARM64 runner lacks the [deprecated Windows App Certification Kit](https://learn.microsoft.com/en-us/windows/msix/package/packaging-uwp-apps).
+CI explicitly reports this gap in the job summary. A missing ARM64 report
+does not establish certification. Use a fresh Windows VM or runner for the smoke script.
 
 CI separately installs two fixture packages under the `SocketSweep.HistoryTest`
 identity. The first app writes a baseline through the regular history code using

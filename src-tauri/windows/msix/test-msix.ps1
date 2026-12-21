@@ -68,6 +68,16 @@ foreach ($tracker in $adb) {
 # Windows App Certification Kit, against the installed package.
 $appcert = "${env:ProgramFiles(x86)}\Windows Kits\10\App Certification Kit\appcert.exe"
 if (-not (Test-Path -LiteralPath $appcert -PathType Leaf)) {
+  # The SDK ships WACK for x86/x64 hosts only. Keep x64 mandatory, and
+  # require a passing report on ARM64 too if the kit becomes available.
+  if ($Architecture -eq "arm64" -and [Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq "Arm64") {
+    Write-Warning "ARM64 WACK unavailable on this host. No certification report was generated."
+    if ($env:GITHUB_ACTIONS) {
+      "### ARM64 WACK unavailable" >> $env:GITHUB_STEP_SUMMARY
+      "No kit installed on the native ARM64 runner. Package activation and shutdown passed." >> $env:GITHUB_STEP_SUMMARY
+    }
+    return
+  }
   throw "Windows App Certification Kit is not installed on this runner"
 }
 $report = Join-Path $outPath "wack-report.xml"
