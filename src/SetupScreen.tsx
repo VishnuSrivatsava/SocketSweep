@@ -3,6 +3,7 @@ import type { useDevices } from "./useDevices";
 import type { LastFailure } from "./useScanSession";
 import { deviceSelectionHint, deviceStateLabel } from "./devices";
 import { Spinner } from "./Icons";
+import { invoke } from "@tauri-apps/api/core";
 import mark from "./assets/mark.png";
 
 // ── Icons (inline SVG) ──────────────────────────────────────────────────────
@@ -36,6 +37,7 @@ export function SetupScreen({ onConnect, loading, rootMode, onRootModeChange, ro
   onDismissError: () => void;
 }) {
   const { devices, serial, select, loading: refreshing, error, refresh, ready } = deviceSelection;
+  const [supportFailed, setSupportFailed] = useState(false);
   const alreadyConnected = connectedSerials.has(serial);
   // A cold ADB server takes about three seconds to answer; say so instead of
   // leaving the picker looking stuck.
@@ -176,6 +178,25 @@ export function SetupScreen({ onConnect, loading, rootMode, onRootModeChange, ro
         {/* Requirements hint */}
         <div className="max-w-xs text-center text-xs leading-relaxed text-zinc-500">
           <p>Connect your phone via USB with USB debugging enabled.</p>
+          <button
+            type="button"
+            id="btn-support"
+            className="mt-3 inline-flex items-center gap-1.5 rounded px-2 py-1 text-zinc-400 hover:text-accent-400 focus-visible:outline-accent-400"
+            title="Open support options on GitHub in your browser"
+            onClick={() => {
+              setSupportFailed(false);
+              void invoke<void>("open_project_support").catch(() => setSupportFailed(true));
+            }}
+          >
+            <span aria-hidden="true" className="text-base leading-none">♡</span>
+            Support development
+            <span aria-hidden="true">↗</span>
+          </button>
+          {supportFailed && (
+            <p role="status" className="select-text text-zinc-400">
+              Couldn’t open your browser. Visit github.com/VishnuSrivatsava/SocketSweep#support
+            </p>
+          )}
         </div>
       </div>
     </div>
