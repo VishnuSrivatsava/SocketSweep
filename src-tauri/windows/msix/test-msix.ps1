@@ -33,10 +33,11 @@ foreach ($file in "SocketSweep.exe", "resources.pri", "bin\adb.exe", "bin\AdbWin
   }
 }
 
-# Exercise the installed Platform-Tools (x86 emulation on ARM64).
+# WindowsApps blocks direct execution from outside the package. Exercise
+# the staged tools first, then check the app starts the installed tracker.
+& (Join-Path $PSScriptRoot "..\..\bin\adb.exe") version
+if ($LASTEXITCODE -ne 0) { throw "Staged ADB failed to run" }
 $adbPath = Join-Path $installed.InstallLocation "bin\adb.exe"
-& $adbPath version
-if ($LASTEXITCODE -ne 0) { throw "Packaged ADB failed to run" }
 
 Start-Process "explorer.exe" "shell:AppsFolder\$($installed.PackageFamilyName)!SocketSweep"
 foreach ($attempt in 1..60) {
