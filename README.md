@@ -131,9 +131,7 @@ First copy `adb` from your Android SDK's `platform-tools` into `src-tauri/bin/`
 
 ## Support
 
-If SocketSweep is useful to you, you can support it through
-[GitHub Sponsors](https://github.com/sponsors/VishnuSrivatsava) or
-[PayPal](https://paypal.me/mathcuber).
+[![Sponsor on GitHub](https://img.shields.io/badge/%E2%99%A1_Sponsor-GitHub-db61a2?style=flat)](https://github.com/sponsors/VishnuSrivatsava) · [Support via PayPal](https://paypal.me/mathcuber)
 
 ## License
 
