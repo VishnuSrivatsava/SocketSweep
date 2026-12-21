@@ -131,7 +131,8 @@ First copy `adb` from your Android SDK's `platform-tools` into `src-tauri/bin/`
 
 ## Support
 
-[![Sponsor on GitHub](https://img.shields.io/badge/%E2%99%A1_Sponsor-GitHub-db61a2?style=flat)](https://github.com/sponsors/VishnuSrivatsava) · [Support via PayPal](https://paypal.me/mathcuber)
+[![Sponsor on GitHub](https://img.shields.io/badge/Sponsor-GitHub-db61a2?style=flat&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/VishnuSrivatsava)
+[![Donate via PayPal](https://img.shields.io/badge/Donate-PayPal-0070BA?style=flat&logo=paypal&logoColor=white)](https://paypal.me/mathcuber)
 
 ## License
 
