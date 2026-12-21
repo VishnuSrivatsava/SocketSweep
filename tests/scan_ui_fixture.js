@@ -158,6 +158,10 @@
       }
       if (command === "plugin:event|unlisten") return null;
       calls.push({ command, args });
+      if (command === "open_project_support") {
+        if (calls.filter(call => call.command === command).length === 1) throw new Error("No browser");
+        return null;
+      }
       // Every scan-scoped command must name the phone this window connected.
       if (["delete_item", "delete_items", "export_file", "export_files", "upload_files", "upload_dropped", "get_scan_view", "get_scan_node", "get_largest_files", "get_file_types",
         "get_app_usage", "get_search_results", "get_scan_comparison", "get_cleanup"].includes(command)) {
@@ -492,6 +496,13 @@
     }
     const connect = document.querySelector("#btn-connect");
     await waitFor(() => !document.querySelector("#btn-refresh-devices").disabled, "Device discovery did not finish");
+    const support = document.querySelector("#btn-support");
+    check(!calls.some(call => call.command === "open_project_support"), "Support opened without a click");
+    support.click();
+    await waitFor(() => document.body.textContent.includes("SocketSweep#support"), "Missing support fallback");
+    support.click();
+    await waitFor(() => !document.body.textContent.includes("SocketSweep#support")
+      && calls.filter(call => call.command === "open_project_support").length === 2, "Support retry failed");
     const picker = () => document.querySelector("#android-device");
     const selectDevice = serial => {
       picker().value = serial;

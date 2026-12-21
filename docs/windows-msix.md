@@ -47,6 +47,14 @@ hardware. The fixture packages are kept out of the tester download.
 
 For a Store upload build, use `-StoreUpload -Version <release-version> -OutDir msix-upload` from a checkout with the release version recorded in the source. This switches to the Partner Center identity and produces an unsigned package. Before submission, publish the matching source and give the Store listing a link to it. The package includes `LICENSE` and `SOURCE.txt` with the exact commit. The build puts a Git archive of that commit alongside the packages.
 
+For builds with **Support development**, disclose the external support options in
+Partner Center certification notes. The setup button opens the [README Support
+section](https://github.com/VishnuSrivatsava/SocketSweep#support) in the default
+browser. GitHub Sponsors and PayPal handle optional contributions externally.
+SocketSweep collects no payment details and unlocks no features for contributors.
+Recheck [Store policy 10.8](https://learn.microsoft.com/en-us/windows/apps/publish/store-policies#108-financial-transactions)
+if the payment flow or sponsor benefits change.
+
 On the pilot PR, Windows CI checks an unsigned x64 package with the reserved
 Store identity and a trial version of 1.8.2.0, along with its matching source
 archive. This checks package structure and identity before Partner Center

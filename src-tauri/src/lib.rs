@@ -456,6 +456,13 @@ fn new_random_id() -> Result<String, String> {
 
 // ── Tauri Commands ──────────────────────────────────────────────────────────
 
+// Only open the project's support section. The webview cannot supply a URL.
+#[tauri::command(async)]
+fn open_project_support() -> Result<(), String> {
+    webbrowser::open("https://github.com/VishnuSrivatsava/SocketSweep#support")
+        .map_err(|_| "Could not open the browser.".to_string())
+}
+
 #[tauri::command(async)]
 fn check_adb(app: tauri::AppHandle) -> Result<String, String> {
     let adb_path = get_bundled_binary(&app, "adb")?;
@@ -1785,6 +1792,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             check_adb,
+            open_project_support,
             list_devices,
             watch_devices,
             init_daemon,
