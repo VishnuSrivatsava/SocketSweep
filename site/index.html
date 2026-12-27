@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SocketSweep — Android storage analyzer and USB file transfer</title>
+  <meta name="description" content="Explore Android storage, find duplicates and transfer files both ways over USB. Free and open source for Windows, macOS and Linux.">
+  <link rel="icon" href="socket_sweep_mark.png">
+  <link rel="stylesheet" href="style.css">
+  <script defer src="map.js"></script>
+</head>
+<body>
+  <header>
+    <a class="brand" href="./"><img width="38" height="38" src="socket_sweep_mark.png" alt="">SocketSweep</a>
+    <nav aria-label="Main">
+      <a href="#setup">Setup</a>
+      <a href="https://github.com/VishnuSrivatsava/SocketSweep">GitHub ↗</a>
+      <a class="outline" href="#support">♡ Support</a>
+    </nav>
+  </header>
+  <main>
+    <section class="hero">
+      <div>
+        <div class="eyebrow"><i></i> Free &amp; open source</div>
+        <h1>See what’s filling up your <em>Android.</em></h1>
+        <p>Explore your phone’s storage from your computer. Find duplicates and copy files and folders both ways over USB.</p>
+        <div class="actions">
+          <a class="primary" href="#download"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></svg>Get SocketSweep</a>
+          <a href="https://youtu.be/ttsc6Xf6Xb4"><span class="play">▶</span> Watch demo</a>
+        </div>
+        <small>Android 12+ · USB debugging required · No phone app to install</small>
+      </div>
+      <figure>
+        <div class="panel">
+          <div class="bar"><b>Storage map</b><span>Interactive sample</span></div>
+          <div class="crumb"><button id="back" disabled>Phone</button><strong id="folder"></strong><output id="size">50 GB</output></div>
+          <div id="tiles"></div>
+          <div id="hint" aria-live="polite">Choose a folder to see what’s inside.</div>
+          <noscript><a href="tree.png">View the storage map screenshot</a></noscript>
+        </div>
+      </figure>
+    </section>
+    <section id="download">
+      <div class="eyebrow">Desktop downloads</div>
+      <h2>Choose your computer</h2>
+      <div class="cards">
+        <article><h3>Windows</h3><p>Get the x64 app from the Store or choose a standalone installer.</p>
+          <a href="https://apps.microsoft.com/detail/9nzm7khhsd1n">Microsoft Store ↗</a>
+          <div><a href="{{x64}}">x64 .exe ↓</a> · <a href="{{arm64}}">ARM64 .exe ↓</a></div></article>
+        <article><h3>macOS</h3><p>One download for Apple silicon and Intel Macs running macOS 13.3 or newer.</p>
+          <a href="{{mac}}">Universal .dmg ↓</a>
+          <a href="https://github.com/VishnuSrivatsava/SocketSweep/blob/main/docs/install.md">First launch instructions ↗</a></article>
+        <article><h3>Linux</h3><p>For x86-64 desktops. Choose the portable AppImage or Debian package.</p>
+          <a href="{{appimage}}">AppImage ↓</a><a href="{{deb}}">Debian .deb ↓</a></article>
+      </div>
+      <a class="notes" href="https://github.com/VishnuSrivatsava/SocketSweep/releases/latest">Standalone {{version}} · Release notes, MSI installers and checksums ↗</a>
+    </section>
+    <section id="setup">
+      <div>
+        <div class="eyebrow">Quick setup</div>
+        <h2>From cable to storage map</h2>
+        <ol>
+          <li>On Android, tap <b>Build number</b> seven times under About phone or Software information. Enable <b>USB debugging</b> in Developer options.</li>
+          <li>Connect with a USB data cable. Open SocketSweep and approve debugging on your phone only for a computer you trust.</li>
+          <li>Select your phone and click <b>Connect Device</b>. Open a folder in the map, save files to your computer or drag files into a phone folder to upload.</li>
+        </ol>
+        <a href="https://github.com/VishnuSrivatsava/SocketSweep#use">Troubleshooting and full guide ↗</a>
+      </div>
+      <a href="tree.png"><img loading="lazy" src="tree.png" width="2046" height="1536" alt="Open a full-size screenshot of SocketSweep’s storage map and folder browser"></a>
+    </section>
+  </main>
+  <footer id="support">
+    <div><b>Support SocketSweep</b><p>Built by Vishnu Srivatsava · GPL-3.0</p></div>
+    <a href="https://github.com/sponsors/VishnuSrivatsava">♡ GitHub Sponsors</a>
+    <a href="https://paypal.me/mathcuber">PayPal ↗</a>
+  </footer>
+</body>
+</html>
