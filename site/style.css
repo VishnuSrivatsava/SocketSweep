@@ -45,15 +45,17 @@ button { font:inherit; border:0; cursor:pointer; background:none; padding:0; col
 button:disabled { cursor:default; color:inherit }
 #tiles { display:grid; grid-template-columns:repeat(90,1fr); grid-template-rows:3fr 2fr; height:clamp(265px,23vw,325px) }
 #tiles > * { box-shadow:inset 0 0 0 1px #ffffff2e; padding:clamp(6px,1vw,12px); color:#fff; text-align:left; font-weight:600; display:flex; flex-direction:column; font-size:clamp(13px,1.1vw,15px); line-height:1.25; letter-spacing:-.01em; overflow-wrap:anywhere }
-#tiles button:hover { filter:brightness(1.15) }
+/* 1.08 is the most the tiles can brighten and keep white labels at 4.5:1; the ring carries the hover. */
+#tiles button:hover { box-shadow:inset 0 0 0 2px #ffffffcc; filter:brightness(1.08) }
 #tiles small { color:inherit; font-size:12px; font-weight:500; margin-top:2px }
-/* The app's treemap palette, one shade deeper so white labels keep 4.5:1 contrast. */
+/* The app's treemap palette, one shade deeper so white labels keep 4.5:1 contrast.
+   Music lends Docs three columns so its label fits beside the two-column hero. */
 #tiles > :first-child { grid-row:span 2; grid-column:span 36; background:#0f766e }
 #tiles > :nth-child(2) { grid-column:span 30; background:#0369a1 }
 #tiles > :nth-child(3) { grid-column:span 24; background:#4338ca }
-#tiles > :nth-child(4) { grid-column:span 27; background:#6d28d9 }
+#tiles > :nth-child(4) { grid-column:span 24; background:#6d28d9 }
 #tiles > :nth-child(5) { grid-column:span 18; background:#a21caf }
-#tiles > :nth-child(6) { grid-column:span 9; background:#be123c; padding-inline:6px }
+#tiles > :nth-child(6) { grid-column:span 12; background:#be123c; padding-inline:6px }
 #tiles.nested { grid-template-rows:5fr 3fr }
 #tiles.nested > :first-child { grid-column:span 54 }
 #tiles.nested > :nth-child(n+2) { grid-column:span 36 }
