@@ -46,7 +46,7 @@ button:disabled { cursor:default; color:inherit }
 #tiles { display:grid; grid-template-columns:repeat(90,1fr); grid-template-rows:3fr 2fr; height:clamp(265px,23vw,325px) }
 #tiles > * { box-shadow:inset 0 0 0 1px #ffffff2e; padding:clamp(6px,1vw,12px); color:#fff; text-align:left; font-weight:600; display:flex; flex-direction:column; font-size:clamp(13px,1.1vw,15px); line-height:1.25; letter-spacing:-.01em; overflow-wrap:anywhere }
 #tiles button:hover { filter:brightness(1.15) }
-#tiles small { color:inherit; opacity:.85; font-size:12px; font-weight:500; margin-top:2px }
+#tiles small { color:inherit; font-size:12px; font-weight:500; margin-top:2px }
 /* The app's treemap palette, one shade deeper so white labels keep 4.5:1 contrast. */
 #tiles > :first-child { grid-row:span 2; grid-column:span 36; background:#0f766e }
 #tiles > :nth-child(2) { grid-column:span 30; background:#0369a1 }
