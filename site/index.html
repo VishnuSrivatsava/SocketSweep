@@ -5,15 +5,24 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>SocketSweep — Android storage analyzer and USB file transfer</title>
   <meta name="description" content="Explore Android storage, find duplicates and transfer files both ways over USB. Free and open source for Windows, macOS and Linux.">
+  <meta name="theme-color" content="#09090b">
+  <link rel="canonical" href="https://vishnusrivatsava.github.io/SocketSweep/">
   <link rel="icon" href="socket_sweep_mark.png">
+  <link rel="preload" href="fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="style.css">
   <script defer src="map.js"></script>
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="SocketSweep">
+  <meta property="og:url" content="https://vishnusrivatsava.github.io/SocketSweep/">
   <meta property="og:title" content="SocketSweep — Android storage and file transfers">
   <meta property="og:description" content="See what fills your phone and copy files in either direction over USB.">
   <meta property="og:image" content="https://vishnusrivatsava.github.io/SocketSweep/tree.png">
+  <meta property="og:image:width" content="2046">
+  <meta property="og:image:height" content="1536">
   <meta name="twitter:card" content="summary_large_image">
 </head>
 <body>
+  <a class="skip" href="#main">Skip to content</a>
   <header>
     <a class="brand" href="./"><img width="38" height="38" src="socket_sweep_mark.png" alt="">SocketSweep</a>
     <nav aria-label="Main">
@@ -22,7 +31,7 @@
       <a class="outline" href="#support">♡ Support</a>
     </nav>
   </header>
-  <main>
+  <main id="main">
     <section class="hero">
       <div>
         <div class="eyebrow"><i></i> Free &amp; open source</div>
@@ -38,7 +47,7 @@
         <div class="panel">
           <div class="bar"><b>Storage map</b><span>Interactive sample</span></div>
           <div class="crumb"><button id="back" disabled>Phone</button><strong id="folder"></strong><output id="size">50 GB</output></div>
-          <div id="tiles"></div>
+          <div id="tiles" role="group" aria-label="Sample folders sized by how much storage they use"></div>
           <div id="hint" aria-live="polite">Choose a folder to see what’s inside.</div>
           <noscript><a href="tree.png">View the storage map screenshot</a></noscript>
         </div>
@@ -74,7 +83,7 @@
     </section>
   </main>
   <footer id="support">
-    <div><b>Support SocketSweep</b><p>Built by Vishnu Srivatsava · GPL-3.0</p></div>
+    <div><b>Support SocketSweep</b><p>Built by Vishnu Srivatsava · <a href="https://github.com/VishnuSrivatsava/SocketSweep/blob/main/LICENSE">GPL-3.0</a></p></div>
     <a href="https://github.com/sponsors/VishnuSrivatsava">♡ GitHub Sponsors</a>
     <a href="https://paypal.me/mathcuber">PayPal ↗</a>
   </footer>

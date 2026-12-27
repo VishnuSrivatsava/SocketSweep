@@ -36,6 +36,7 @@ engine/daemon
 /src-tauri/bin/platform-tools-NOTICE.txt
 engine/.daemon-build.*/
 output.json
+/output/
 
 # Exclude local JSON test dumps
 out*.json
