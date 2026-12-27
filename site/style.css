@@ -1,0 +1,103 @@
+/* Colors and fonts follow the desktop app's theme in src/App.css and src/StorageMap.tsx. */
+@font-face { font-family:'Inter'; font-style:normal; font-weight:300 800; font-display:swap; src:url(fonts/inter-latin.woff2) format("woff2"); unicode-range:U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD }
+@font-face { font-family:'JetBrains Mono'; font-style:normal; font-weight:400 500; font-display:swap; src:url(fonts/jetbrains-mono-latin.woff2) format("woff2"); unicode-range:U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD }
+:root { color-scheme:dark; --bg:#09090b; --surface:#18181b; --raised:#27272a; --line:#3f3f46; --line-soft:#2a2a2e; --ink:#e4e4e7; --sub:#a1a1aa; --muted:#8b8b92; --accent:#00a084; --accent-bright:#00b79c; --sans:"Inter",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif; --mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace }
+* { box-sizing:border-box }
+body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.55 var(--sans); -webkit-font-smoothing:antialiased }
+header,main,footer { width:min(1160px,90%); margin:auto }
+a { color:var(--accent-bright); text-decoration:none; font-weight:600 }
+a:hover { text-decoration:underline; text-underline-offset:4px }
+:focus-visible { outline:2px solid var(--accent-bright); outline-offset:2px }
+.skip { position:absolute; left:16px; top:-64px; background:var(--raised); color:var(--ink); padding:10px 14px; border-radius:8px }
+.skip:focus { top:12px }
+header,nav,.brand,.actions,.actions a,.bar,.crumb,footer,.eyebrow { display:flex; align-items:center }
+header,.bar { justify-content:space-between }
+header { height:72px }
+nav,footer { gap:28px }
+nav a { padding:10px 0 }
+header a,.actions a { color:inherit; font-size:15px; font-weight:500 }
+.brand { gap:10px; letter-spacing:-.5px; font-size:21px; font-weight:650 }
+.outline { border:1px solid var(--line); background:var(--raised); padding:7px 14px; border-radius:8px }
+.outline:hover { background:#3a3a40; text-decoration:none }
+section,footer { border-top:1px solid var(--line-soft); padding:72px 0 }
+.hero,#setup { display:grid; grid-template-columns:1fr 1.08fr; align-items:center; gap:5% }
+.hero { padding:84px 0 96px }
+.eyebrow { color:var(--sub); font-size:12px; text-transform:uppercase; font-weight:600; letter-spacing:.14em; gap:9px }
+i { background:var(--accent-bright); width:7px; height:7px; border-radius:50% }
+h1,h2,h3 { margin:18px 0; line-height:1.08; letter-spacing:-.028em; font-weight:650 }
+h1 { font-size:clamp(48px,4.9vw,66px) }
+em { font-style:normal; color:var(--accent-bright) }
+p,small,li { color:var(--sub) }
+.hero p { font-size:18px; max-width:490px; margin:22px 0 30px }
+.actions { gap:22px; flex-wrap:wrap; margin-bottom:16px }
+.actions a { gap:10px }
+.actions .primary { color:#061614; background:var(--accent); border-radius:8px; padding:13px 20px; font-weight:600 }
+.primary:hover { background:var(--accent-bright); text-decoration:none }
+.play { display:grid; place-items:center; font-size:11px; color:var(--ink); background:var(--raised); border:1px solid var(--line); border-radius:50%; width:26px; height:26px; padding-left:2px }
+figure { margin:0; min-width:0 }
+.panel { background:#121214; border:1px solid var(--line-soft); border-radius:12px; padding:0 18px }
+.bar { padding:16px 0; border-bottom:1px solid var(--line-soft) }
+.bar b { font-size:12px; text-transform:uppercase; letter-spacing:.12em; font-weight:600; color:var(--sub) }
+.bar span,#hint { color:var(--muted); font-size:13px }
+.crumb { padding:13px 0; gap:6px; font-size:14px }
+output { margin-left:auto; font:500 13px var(--mono); color:var(--accent-bright) }
+button { font:inherit; border:0; cursor:pointer; background:none; padding:0; color:var(--accent-bright); font-weight:600 }
+button:disabled { cursor:default; color:inherit }
+#tiles { display:grid; grid-template-columns:repeat(90,1fr); grid-template-rows:3fr 2fr; height:clamp(265px,23vw,325px) }
+#tiles > * { box-shadow:inset 0 0 0 1px #ffffff2e; padding:clamp(6px,1vw,12px); color:#fff; text-align:left; font-weight:600; display:flex; flex-direction:column; font-size:clamp(13px,1.1vw,15px); line-height:1.25; letter-spacing:-.01em; overflow-wrap:anywhere }
+#tiles button:hover { filter:brightness(1.15) }
+#tiles small { color:inherit; opacity:.85; font-size:12px; font-weight:500; margin-top:2px }
+/* The app's treemap palette, one shade deeper so white labels keep 4.5:1 contrast. */
+#tiles > :first-child { grid-row:span 2; grid-column:span 36; background:#0f766e }
+#tiles > :nth-child(2) { grid-column:span 30; background:#0369a1 }
+#tiles > :nth-child(3) { grid-column:span 24; background:#4338ca }
+#tiles > :nth-child(4) { grid-column:span 27; background:#6d28d9 }
+#tiles > :nth-child(5) { grid-column:span 18; background:#a21caf }
+#tiles > :nth-child(6) { grid-column:span 9; background:#be123c; padding-inline:6px }
+#tiles.nested { grid-template-rows:5fr 3fr }
+#tiles.nested > :first-child { grid-column:span 54 }
+#tiles.nested > :nth-child(n+2) { grid-column:span 36 }
+#hint { padding:14px 0 }
+h2 { font-size:clamp(32px,3.8vw,44px); margin:14px 0 30px }
+.cards { display:grid; grid-template-columns:repeat(3,1fr); gap:18px }
+article { background:var(--surface); border:1px solid var(--line-soft); border-radius:12px; padding:26px; display:flex; flex-direction:column; gap:9px }
+h3 { font-size:23px; margin:0; font-weight:600 }
+article p { flex:1; margin:6px 0 12px }
+.notes { display:inline-block; margin-top:20px; color:var(--sub); font-size:14px; font-weight:500 }
+ol { padding-left:22px }
+li { padding:0 0 14px 6px }
+li::marker { color:var(--accent-bright); font-weight:600 }
+b { color:var(--ink); font-weight:600 }
+#setup img { width:100%; height:auto; border-radius:8px; border:1px solid var(--line-soft) }
+footer { flex-wrap:wrap; padding:40px 0 }
+footer div { margin-right:auto }
+footer p { margin:4px 0; font-size:14px }
+footer p a { color:inherit; font-weight:inherit }
+@media(max-width:980px) {
+  .hero,#setup,.cards { grid-template-columns:1fr; gap:32px }
+  main,header,footer { max-width:630px }
+  .hero { padding:48px 0 }
+  #tiles > * { padding:8px }
+}
+@media(max-width:550px) {
+  header { height:64px }
+  .brand { font-size:18px; gap:4px }
+  nav { gap:14px }
+  nav .outline { display:none }
+  header a { font-size:14px }
+  h1 { font-size:clamp(36px,10vw,51px) }
+  .hero p { font-size:17px }
+  .actions { gap:14px }
+  .actions a { font-size:14px; gap:6px }
+  .actions .primary { padding:12px }
+  .panel { padding:0 10px }
+  #tiles:not(.nested) { grid-template-columns:repeat(18,1fr); grid-template-rows:40fr 36fr 24fr; height:310px }
+  #tiles:not(.nested) > :first-child { grid-column:span 18; grid-row:span 1 }
+  #tiles:not(.nested) > :nth-child(2) { grid-column:span 10 }
+  #tiles:not(.nested) > :nth-child(3) { grid-column:span 8 }
+  #tiles:not(.nested) > :nth-child(4) { grid-column:span 9 }
+  #tiles:not(.nested) > :nth-child(5) { grid-column:span 6 }
+  #tiles:not(.nested) > :nth-child(6) { grid-column:span 3; padding-inline:4px; font-size:12px }
+  #tiles:not(.nested) small { font-size:11px }
+  footer div { width:100% }
+}
