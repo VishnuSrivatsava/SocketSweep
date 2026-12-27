@@ -20,7 +20,7 @@ for name, suffix in {
     url, = [a["url"] for a in release["assets"] if a["name"].endswith(suffix)]
     page = page.replace("{{" + name + "}}", escape(url))
 (out / "index.html").write_text(page)
-for file in ["map.js", "style.css", "../assets/socket_sweep_mark.png", "../assets/tree.png"]:
+for file in ["map.js", "style.css", "socket_sweep_mark_96.png", "../assets/tree.png"]:
     shutil.copy(root / file, out)
 # The fonts the desktop app bundles; the OFL requires their license files to ship alongside.
 (out / "fonts").mkdir(exist_ok=True)
