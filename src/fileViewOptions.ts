@@ -38,20 +38,22 @@ export function parseFileViewOptions(value: unknown): FileViewOptions {
   return { sort, olderThanDays: age.days };
 }
 
-export function loadFileViewOptions(storage: Pick<Storage, "getItem"> | undefined = globalThis.localStorage): FileViewOptions {
+// Reading `localStorage` can throw when the webview denies access, so it is
+// resolved inside the try blocks and not as a default argument.
+export function loadFileViewOptions(storage?: Pick<Storage, "getItem">): FileViewOptions {
   try {
-    const raw = storage?.getItem(STORAGE_KEY);
+    const raw = (storage ?? globalThis.localStorage)?.getItem(STORAGE_KEY);
     return raw ? parseFileViewOptions(JSON.parse(raw)) : DEFAULT_FILE_VIEW;
   } catch {
     return DEFAULT_FILE_VIEW;
   }
 }
 
-export function saveFileViewOptions(options: FileViewOptions, storage: Pick<Storage, "setItem"> | undefined = globalThis.localStorage) {
+export function saveFileViewOptions(options: FileViewOptions, storage?: Pick<Storage, "setItem">) {
   try {
-    storage?.setItem(STORAGE_KEY, JSON.stringify(parseFileViewOptions(options)));
+    (storage ?? globalThis.localStorage)?.setItem(STORAGE_KEY, JSON.stringify(parseFileViewOptions(options)));
   } catch {
-    // Private mode or a full quota: the choice just isn't remembered.
+    // Denied access, private mode or a full quota: the choice just isn't remembered.
   }
 }
 
