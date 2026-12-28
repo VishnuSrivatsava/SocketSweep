@@ -75,7 +75,9 @@ footer { flex-wrap:wrap; padding:40px 0 }
 footer div { margin-right:auto }
 footer p { margin:4px 0; font-size:14px }
 footer p a { color:inherit; font-weight:inherit }
+.screenshot span { display:none }
 @media(max-width:980px) {
+  .screenshot span { display:block; text-align:center; font-size:14px; margin-top:4px }
   .hero,#setup,.cards { grid-template-columns:1fr; gap:32px }
   main,header,footer { max-width:630px }
   .hero { padding:48px 0 }
