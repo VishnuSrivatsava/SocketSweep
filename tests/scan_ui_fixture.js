@@ -80,9 +80,12 @@
     ...(directory && !readOnly ? { can_upload: true } : {}),
   });
   const whitespaceName = " file-3  double\t  ";
+  const spacedNames = ["file photo", "file  photo"];
+  const longName = "file " + "long ".repeat(40);
   const reset = () => {
     folderChildren = Array.from({ length: 200 }, (_, i) => node(i + 1001, 1, `nested-${i}`, 1));
-    rootChildren = [node(1, 0, "large-folder", 200, true), ...Array.from({ length: 536 }, (_, i) => node(i + 2, 0, i === 3 ? whitespaceName : ` file-${i} `, 1))];
+    const names = { 3: whitespaceName, 4: spacedNames[0], 5: spacedNames[1], 6: longName, 7: readOnly ? "file\r\nbreak" : undefined };
+    rootChildren = [node(1, 0, "large-folder", 200, true), ...Array.from({ length: 536 }, (_, i) => node(i + 2, 0, names[i] ?? ` file-${i} `, 1))];
     if (wideFolders) {
       rootChildren = Array.from({ length: 128 }, (_, index) => ({
         ...node(index + 1, 0, `wide-${String(index + 1).padStart(3, "0")}`, 128, true),
@@ -625,6 +628,14 @@
     check(document.documentElement.scrollWidth <= innerWidth, "Results overflow horizontally");
     check(document.body.textContent.includes("128 entries on this page of 537"), "Missing full entry count");
     check(!rows().find(item => item.textContent.includes("file-0")).querySelector("button:disabled"), "File label became an unavailable control");
+    const fileLabel = name => [...document.querySelectorAll(".file-row .file-name")].find(span => span.textContent === name);
+    for (const name of spacedNames) {
+      check(fileLabel(name)?.innerText === name, `File tree collapsed whitespace in "${name}"`);
+    }
+    const longLabel = fileLabel(longName);
+    const lineHeight = fileLabel(spacedNames[0]).clientHeight;
+    check(longLabel.scrollWidth > longLabel.clientWidth && getComputedStyle(longLabel).textOverflow === "ellipsis"
+      && longLabel.clientHeight === lineHeight, "Long file label did not truncate to one line");
     const deletesBeforeWhitespace = calls.filter(call => call.command === "delete_item").length;
     const whitespaceDelete = [...document.querySelectorAll('button[aria-label^="Delete "]')]
       .find(item => item.getAttribute("aria-label") === `Delete ${whitespaceName}`);
@@ -1557,6 +1568,7 @@
     unreadableDirectories = { paths: [`${scanRoot}/large-folder`], omitted: 0 };
     document.querySelector("#btn-connect").click();
     await waitFor(() => rows().length === 129, "Read-only page missing");
+    check(fileLabel("file\\r\\nbreak")?.clientHeight === lineHeight, "Line breaks split a file label across rows");
     check(document.body.textContent.includes("Deletion disabled"), "Read-only banner missing");
     const unreadablePaths = document.querySelector('[aria-label="Unreadable folder paths"]');
     const unreadableDetails = unreadablePaths?.closest("details");
@@ -1886,7 +1898,7 @@
     const actionRow = folderTrigger.closest(".file-row");
     check([...actionRow.querySelectorAll(".row-detail")].every(detail => getComputedStyle(detail).display === "none"),
       "Row details stayed beside the actions");
-    check(actionRow.querySelector(".truncate").getBoundingClientRect().width >= 60, "Row actions squeezed the folder name");
+    check(actionRow.querySelector(".file-name").getBoundingClientRect().width >= 60, "Row actions squeezed the folder name");
     folderTrigger.click();
     await waitFor(() => document.querySelector("#toast-container").textContent.includes(
       "Uploaded Trip with 2 files (10 B) to large-folder. Rescan to see them here."), "Folder upload result missing");
