@@ -147,7 +147,9 @@ function FileRow({ row, open, busy, active, onNuke, onExport, onUpload, onZoom, 
       {isDir ? <IconChevron open={open} className="text-zinc-500" /> : <span className="w-3" />}
     </span>
     <span className={isDir ? "text-accent-400" : "text-zinc-500"}>{isDir ? <IconFolder /> : <IconFile />}</span>
-    <span className={`truncate text-sm ${isDir ? "text-zinc-200 font-medium" : "text-zinc-400"}`}>{node.name}</span>
+    <span className={`file-name overflow-hidden text-ellipsis whitespace-pre text-sm ${isDir ? "text-zinc-200 font-medium" : "text-zinc-400"}`}>
+      {node.name.replace(/\r/g, "\\r").replace(/\n/g, "\\n")}
+    </span>
   </>;
   const uploadable = isDir && node.can_upload && !!onUpload;
   // A folder that takes uploads is also a drop target; ResultScreen finds it
