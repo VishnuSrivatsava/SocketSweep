@@ -36,6 +36,21 @@ test("the choice round-trips through storage and corrupt storage falls back", ()
   assert.deepEqual(loadFileViewOptions(undefined), DEFAULT_FILE_VIEW);
 });
 
+test("denied access to localStorage falls back instead of throwing", () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    get() { throw new DOMException("Access is denied", "SecurityError"); },
+  });
+  try {
+    assert.deepEqual(loadFileViewOptions(), DEFAULT_FILE_VIEW);
+    assert.doesNotThrow(() => saveFileViewOptions(DEFAULT_FILE_VIEW));
+  } finally {
+    if (original) Object.defineProperty(globalThis, "localStorage", original);
+    else delete globalThis.localStorage;
+  }
+});
+
 test("the backend gets options only when they differ from the default", () => {
   assert.equal(viewOptionsArgument(DEFAULT_FILE_VIEW), null);
   assert.deepEqual(viewOptionsArgument({ sort: "name", olderThanDays: null }), { sort: "name", older_than_days: null });
