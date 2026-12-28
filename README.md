@@ -79,10 +79,10 @@ next connection cleans it up. See [daemon sessions](docs/daemon-sessions.md).
 
 ## Features
 
-- **Storage map and folders:** click a block or folder to drill in. Hover a
-  row to delete it, [save it to the computer](docs/file-transfer.md), or
-  [upload](docs/upload.md) files and whole folders into it. Dragging them
-  onto a folder works too.
+- **Storage map and folders:** click a block or folder to drill in. Hover a row to delete an item.
+- **USB transfers:** [Save files](docs/file-transfer.md) from Android to your
+  computer. To [upload files or entire folders](docs/upload.md), drag them
+  from your computer onto a folder in the scan or use the folder’s upload controls.
 - **[Largest files](docs/largest-files.md)** and
   **[file types](docs/file-types.md)** across the whole scan.
 - **[Search](docs/search.md)** the whole scan or one folder. Selected results
