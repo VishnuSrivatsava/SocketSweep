@@ -2,6 +2,10 @@ name: Feature request
 description: Suggest an improvement or new capability
 labels: [enhancement]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        For open-ended ideas or device compatibility questions, consider starting in [GitHub Discussions](https://github.com/VishnuSrivatsava/SocketSweep/discussions) first.
   - type: textarea
     id: problem
     attributes:

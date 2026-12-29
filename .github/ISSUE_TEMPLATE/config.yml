@@ -1,4 +1,4 @@
-blank_issues_enabled: true
+blank_issues_enabled: false
 contact_links:
   - name: Questions & device reports (Discussions)
     url: https://github.com/VishnuSrivatsava/SocketSweep/discussions
@@ -6,3 +6,6 @@ contact_links:
   - name: Troubleshooting guide
     url: https://github.com/VishnuSrivatsava/SocketSweep/blob/main/docs/troubleshooting.md
     about: Common fixes for unauthorized devices, Samsung Auto Blocker, Xiaomi settings, and Linux udev rules.
+  - name: Report a security vulnerability
+    url: https://github.com/VishnuSrivatsava/SocketSweep/security/advisories/new
+    about: Please report vulnerabilities privately instead of opening a public issue.

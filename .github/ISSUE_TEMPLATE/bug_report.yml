@@ -2,11 +2,15 @@ name: Bug report
 description: Report a problem running SocketSweep
 labels: [bug]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        Before filing a connection issue, check [docs/troubleshooting.md](https://github.com/VishnuSrivatsava/SocketSweep/blob/main/docs/troubleshooting.md) (especially **Samsung Auto Blocker** and **Xiaomi "USB debugging (Security settings)"**).
   - type: input
     id: version
     attributes:
       label: SocketSweep version
-      placeholder: e.g. v1.10.0
+      placeholder: e.g. from About or the installer filename
     validations:
       required: true
   - type: dropdown
@@ -23,16 +27,25 @@ body:
         - macOS Intel (.dmg)
         - Linux (.deb)
         - Linux (AppImage)
+        - Linux (AUR / package manager)
         - Built from source
+        - Other
     validations:
       required: true
   - type: input
+    id: os_details
+    attributes:
+      label: OS version (and display server on Linux)
+      placeholder: e.g. Windows 11 24H2, macOS 15, or CachyOS / Wayland
+    validations:
+      required: false
+  - type: input
     id: device
     attributes:
-      label: Phone model and Android version
-      placeholder: e.g. Galaxy S24 Ultra, Android 15 (root / non-root)
+      label: Phone model and Android version (leave blank or N/A for pre-connect crashes)
+      placeholder: e.g. Galaxy S24 Ultra, Android 15 (non-root / root)
     validations:
-      required: true
+      required: false
   - type: textarea
     id: steps
     attributes:
@@ -50,6 +63,5 @@ body:
   - type: textarea
     id: diagnostics
     attributes:
-      label: Error message or Diagnostics output (optional)
-      description: Remove any personal file names or paths you do not want to share publicly.
-      render: text
+      label: Error message, Diagnostics output, or screenshots (optional)
+      description: You can drag and drop logs or screenshots here. Remove ADB device serials and any personal file names or paths you do not want to share publicly.
