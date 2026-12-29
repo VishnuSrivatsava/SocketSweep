@@ -264,6 +264,8 @@ jobs:
           dpkg-deb --extract "$deb" "$package_dir"
           test -x "$package_dir/usr/bin/socketsweep"
           grep -Fx 'Exec=socketsweep' "$package_dir/usr/share/applications/SocketSweep.desktop"
+          grep -Fx 'Categories=Utility;' "$package_dir/usr/share/applications/SocketSweep.desktop"
+          grep -Fx 'Comment=Android storage analyzer' "$package_dir/usr/share/applications/SocketSweep.desktop"
 
       - name: Test Rust bridge
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib

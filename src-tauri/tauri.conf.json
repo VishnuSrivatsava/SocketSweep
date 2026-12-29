@@ -24,6 +24,7 @@
   },
   "bundle": {
     "active": true,
+    "category": "Utility",
     "targets": "all",
     "resources": [
       "bin/adb",
