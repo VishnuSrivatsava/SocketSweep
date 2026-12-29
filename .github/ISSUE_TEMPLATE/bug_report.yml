@@ -1,0 +1,67 @@
+name: Bug report
+description: Report a problem running SocketSweep
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Before filing a connection issue, check [docs/troubleshooting.md](https://github.com/VishnuSrivatsava/SocketSweep/blob/main/docs/troubleshooting.md) (especially **Samsung Auto Blocker** and **Xiaomi "USB debugging (Security settings)"**).
+  - type: input
+    id: version
+    attributes:
+      label: SocketSweep version
+      placeholder: e.g. from About or the installer filename
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Computer OS and install method
+      options:
+        - Windows x64 (Microsoft Store)
+        - Windows x64 (.exe installer)
+        - Windows x64 (.msi installer)
+        - Windows ARM64 (.exe installer)
+        - Windows ARM64 (.msi installer)
+        - macOS Apple Silicon (.dmg)
+        - macOS Intel (.dmg)
+        - Linux (.deb)
+        - Linux (AppImage)
+        - Linux (AUR / package manager)
+        - Built from source
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: os_details
+    attributes:
+      label: OS version (and display server on Linux)
+      placeholder: e.g. Windows 11 24H2, macOS 15, or CachyOS / Wayland
+    validations:
+      required: false
+  - type: input
+    id: device
+    attributes:
+      label: Phone model and Android version (leave blank or N/A for pre-connect crashes)
+      placeholder: e.g. Galaxy S24 Ultra, Android 15 (non-root / root)
+    validations:
+      required: false
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: Describe what you clicked or connected leading up to the problem.
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected vs. actual behavior
+      placeholder: What did you expect to happen, and what actually happened?
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Error message, Diagnostics output, or screenshots (optional)
+      description: You can drag and drop logs or screenshots here. Remove ADB device serials and any personal file names or paths you do not want to share publicly.
