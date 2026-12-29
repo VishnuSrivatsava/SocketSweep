@@ -16,6 +16,18 @@ Use the Linux AppImage. Make the downloaded AppImage executable, then open it ([
 
 Quit SocketSweep before upgrading and use the same installer format (`.exe` or `.msi`) as your existing installation.
 
+## Windows uninstall
+
+Open **Settings → Apps → Installed apps**, find **SocketSweep**, and choose
+**Uninstall**. This works for both the Microsoft Store version and standalone
+`.exe` / `.msi` installations.
+
+To also remove saved scan-history totals, close all SocketSweep windows and
+delete `scan-history.json` (and any `scan-history.invalid-*.json` copies) from
+`%APPDATA%\com.mathcuber.socketsweep` — or, for the Microsoft Store package,
+the redirected app data folder under `%LOCALAPPDATA%\Packages`. See
+[privacy policy](privacy.md).
+
 ## macOS note
 
 Drag SocketSweep to **Applications** and open it. The app is signed ad hoc, not

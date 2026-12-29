@@ -7,6 +7,9 @@ need an account. SocketSweep does not send your scans, files, device identifiers
 or usage analytics to the developer or an advertising service. I do not sell
 your data.
 
+This program will not transfer any information to other networked systems unless
+specifically requested by the user or the person installing or operating it.
+
 ## Connecting and scanning
 
 SocketSweep uses Android Debug Bridge (ADB) to list devices and display their
