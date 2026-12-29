@@ -56,6 +56,10 @@ Your phone needs Android 12 or newer. See [install notes](docs/install.md)
 for opening the app on macOS the first time, AppImage updates, Arch Linux and
 Windows upgrades.
 
+See [privacy policy](docs/privacy.md) and
+[code signing policy](docs/code-signing.md) for Windows signing status and
+data handling.
+
 ## Use
 
 1. On the phone, open **Settings → About phone** and tap **Build number** seven
