@@ -157,8 +157,8 @@ body {
 }
 
 /* While a row's actions show, its date and size bar step aside so the name
-   keeps room beside four buttons. */
-.file-row:hover .row-detail,
-.file-row:focus-within .row-detail {
+   keeps room beside four buttons. Rows without actions keep both. */
+.file-row.has-actions:hover .row-detail,
+.file-row.has-actions:focus-within .row-detail {
   display: none;
 }

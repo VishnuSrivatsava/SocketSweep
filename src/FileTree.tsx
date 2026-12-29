@@ -129,11 +129,12 @@ function DirectoryQuery({ node, scope, expanded, register, rootView, options }: 
     <DirectoryQuery key={child.id} node={child} scope={scope} expanded={expanded} register={register} options={options} />) : null;
 }
 
-function FileRow({ row, open, busy, active, onNuke, onExport, onUpload, onZoom, toggle }: {
+function FileRow({ row, open, busy, active, readOnly, onNuke, onExport, onUpload, onZoom, toggle }: {
   row: NodeRow;
   open: boolean;
   busy: boolean;
   active: boolean;
+  readOnly: boolean;
   onNuke: TreeProps["onNuke"];
   onExport: TreeProps["onExport"];
   onUpload: TreeProps["onUpload"];
@@ -152,9 +153,11 @@ function FileRow({ row, open, busy, active, onNuke, onExport, onUpload, onZoom, 
     </span>
   </>;
   const uploadable = isDir && node.can_upload && !!onUpload;
+  const savable = !isDir && depth > 0 && !node.escaped_path && !readOnly;
+  const deletable = depth > 0 && node.can_delete;
   // A folder that takes uploads is also a drop target; ResultScreen finds it
   // under the pointer by these attributes.
-  return <div className="file-row h-10 flex items-center gap-2 px-3 py-1.5 rounded-md group select-none"
+  return <div className={`file-row${isDir || savable || deletable ? " has-actions" : ""} h-10 flex items-center gap-2 px-3 py-1.5 rounded-md group select-none`}
     data-upload-folder={uploadable ? node.id : undefined} data-upload-name={uploadable ? node.name : undefined}
     style={{ paddingLeft: `${12 + depth * 16}px` }}>
     {isDir ? <button className="flex items-center gap-2 min-w-0 flex-1 text-left" disabled={busy}
@@ -171,7 +174,7 @@ function FileRow({ row, open, busy, active, onNuke, onExport, onUpload, onZoom, 
     <span className="row-actions flex items-center flex-shrink-0 max-w-0 overflow-hidden group-hover:max-w-none group-focus-within:max-w-none">
     {isDir && <button disabled={busy} tabIndex={active ? 0 : -1} onClick={() => onZoom(node.id)}
       className="ml-1 px-2 py-1 rounded-md text-[10px] uppercase font-bold bg-accent-500/10 text-accent-400 border border-accent-500/20">Zoom</button>}
-    {!isDir && depth > 0 && !node.escaped_path && <button disabled={busy} tabIndex={active ? 0 : -1} onClick={() => onExport(node.id, node.name, node.size)}
+    {savable && <button disabled={busy} tabIndex={active ? 0 : -1} onClick={() => onExport(node.id, node.name, node.size)}
       title={`Save ${node.name}`} aria-label={`Save ${node.name}`}
       className="ml-1 px-2 py-1 rounded-md bg-accent-500/10 border border-accent-500/20 text-accent-400 text-[10px] uppercase font-bold flex items-center gap-1">
       <span className="hidden sm:inline">Save</span>
@@ -186,7 +189,7 @@ function FileRow({ row, open, busy, active, onNuke, onExport, onUpload, onZoom, 
       className="ml-1 px-2 py-1 rounded-md bg-accent-500/10 border border-accent-500/20 text-accent-400 text-[10px] uppercase font-bold flex items-center gap-1 whitespace-nowrap">
       <span className="hidden sm:inline">Upload folder</span>
     </button>}
-    {depth > 0 && node.can_delete && <button disabled={busy} tabIndex={active ? 0 : -1} onClick={event => onNuke(node.id, event.currentTarget)}
+    {deletable && <button disabled={busy} tabIndex={active ? 0 : -1} onClick={event => onNuke(node.id, event.currentTarget)}
       title={`Delete ${node.name}`} aria-label={`Delete ${node.name}`}
       className="btn-nuke ml-1 px-2 py-1 rounded-md bg-danger-600/20 border border-danger-500/30 text-danger-400 hover:bg-danger-500/30 text-[10px] uppercase font-bold flex items-center gap-1">
       <IconNuke /><span className="hidden sm:inline">Delete</span>
@@ -327,7 +330,7 @@ export function FileTreeNode({ node, scope, parentSize, depth, onNuke, onExport,
             event.preventDefault();
             if (target !== undefined) focusNode(target);
           } : undefined}>
-          {row.kind === "node" ? <FileRow row={row} open={expanded.has(row.node.id)} busy={busy} active={row.node.id === active}
+          {row.kind === "node" ? <FileRow row={row} open={expanded.has(row.node.id)} busy={busy} active={row.node.id === active} readOnly={scope.read_only}
             onNuke={onNuke} onExport={onExport} onUpload={onUpload} onZoom={onZoom} toggle={toggle} />
             : row.view?.error ? <QueryError error={row.view.error} retry={row.view.retry} />
             : row.view?.page?.matching === 0 ? <p className="py-2 text-xs text-zinc-500" style={{ paddingLeft: `${28 + row.depth * 16}px` }}>

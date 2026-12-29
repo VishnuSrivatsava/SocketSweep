@@ -472,6 +472,7 @@
   };
   const button = text => [...document.querySelectorAll("button:not([hidden] *)")].find(item => item.textContent.trim() === text && !item.disabled);
   const rows = () => [...document.querySelectorAll(".file-row")];
+  const saveButtons = items => items.flatMap(item => [...item.querySelectorAll('button[aria-label^="Save "]')]);
   const zoomFolder = () => [...rows().find(item => item.textContent.includes("large-folder")).querySelectorAll("button")]
     .find(item => item.textContent.trim() === "Zoom").click();
   let widePaging;
@@ -1206,6 +1207,7 @@
     searchFor("file-21");
     await waitFor(() => searchRows().length === 11, "Bulk-save search results missing");
     check(!button("Save selected"), "Save selected offered with nothing selected");
+    check(saveButtons(searchRows()).length === 11 && saveButtons(searchRows()).every(item => !item.disabled), "Normal search results lost their Save actions");
     searchRows().slice(2, 4).forEach(row => searchCheckbox(row).click());
     await waitFor(() => selectionCount() === "2 files selected" && button("Save selected"), "Save selected missing");
     button("Save selected").click();
@@ -1467,6 +1469,7 @@
     check(!button("NUKE IT"), "Old confirmation survived rescan");
     button("Largest files").click();
     await waitFor(() => largestRows().length === 25, "Largest files missing before delete");
+    check(saveButtons(largestRows()).length === 25 && saveButtons(largestRows()).every(item => !item.disabled), "Normal largest files lost their Save actions");
     document.querySelector('[aria-label="Delete  file-0 "]').click();
     await waitFor(() => button("NUKE IT"), "Confirmation missing");
     check(document.body.textContent.includes("/fixture/ file-0 "), "Exact confirmation path missing");
@@ -1582,6 +1585,15 @@
     unreadableSummary.click();
     await waitFor(() => document.querySelector("#scan-history")?.textContent.includes("comparison unavailable"), "Partial scan claimed a history comparison");
     check(!document.querySelector('[aria-label^="Delete "]'), "Read-only deletion enabled");
+    check(saveButtons(rows()).length === 0, "Read-only file tree offered Save");
+    // A file row has no actions left here, so Tab leaves it and hovering must
+    // not swap its date and size bar for an empty space (App.css).
+    const readOnlyItem = fileLabel(whitespaceName).closest('[role="treeitem"]');
+    readOnlyItem.focus();
+    await waitFor(() => readOnlyItem.tabIndex === 0, "Read-only file row did not become the tab stop");
+    check(!readOnlyItem.querySelector(".has-actions") && rows()[0].matches(".has-actions"), "Rows are marked wrongly as having actions");
+    await pressKey("Tab");
+    await waitFor(() => !readOnlyItem.contains(document.activeElement), "Tab stopped inside a read-only file row");
     button("Package folders").click();
     await waitFor(() => appRows().length === 100, "Read-only package view missing");
     check(appsPanel().textContent.includes("2 access errors") && !appsPanel().querySelector('[aria-label^="Delete "]'),
@@ -1589,11 +1601,13 @@
     button("Largest files").click();
     await waitFor(() => largestRows().length === 25, "Read-only largest files missing");
     check([...document.querySelectorAll('.largest-file-row button[aria-label^="Delete "]')].every(item => item.disabled), "Read-only largest deletion enabled");
+    check(saveButtons(largestRows()).length === 0, "Read-only largest files offered Save");
     button("Search").click();
     await waitFor(() => document.querySelector("#search-input"), "Read-only search controls missing");
     searchFor("file");
     await waitFor(() => searchRows().length > 0, "Read-only search results missing");
     check(searchRows().length > 0 && [...document.querySelectorAll('.search-result-row button[aria-label^="Delete "]')].every(item => item.disabled), "Read-only search deletion enabled");
+    check(saveButtons(searchRows()).length === 0, "Read-only search results offered Save");
     button("Storage map").click();
     await waitFor(() => rows().length === 129, "Read-only map missing after search");
     button("File types").click();
@@ -1603,6 +1617,7 @@
     typeButton("no_extension").click();
     await waitFor(() => searchRows().length === 37, "Read-only category results missing");
     check(searchRows().every(row => row.querySelector('[aria-label^="Delete "]').disabled), "Read-only category deletion enabled");
+    check(saveButtons(searchRows()).length === 0, "Read-only category results offered Save");
     button("Storage map").click();
     await waitFor(() => rows().length === 129, "Read-only map missing");
     const previousAcknowledgements = () => (document.body.textContent.match(/Daemon acknowledged shutdown\./g) ?? []).length;
@@ -1639,6 +1654,7 @@
       "Connect did not become ready for phone-one");
     document.querySelector("#btn-connect").click();
     await waitFor(() => rows().length === 129, "Explicit device switch did not scan");
+    check(saveButtons(rows()).length === rows().filter(row => row.textContent.includes("file")).length, "Normal file tree lost its Save actions");
     check(activeDevice === "phone-one" && scope().generation !== previousGeneration && document.querySelector("#connected-device").textContent.includes("phone-one"), "Device switch reused old results/identity");
     await waitFor(() => document.querySelector("#scan-history")?.textContent.includes("No previous comparable scan"), "Cross-device comparison reused another device's baseline");
     check(!button("NUKE IT"), "Device switch retained a destructive confirmation");
