@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Questions & device reports (Discussions)
+    url: https://github.com/VishnuSrivatsava/SocketSweep/discussions
+    about: Ask setup questions, share phone compatibility reports, or discuss ideas.
+  - name: Troubleshooting guide
+    url: https://github.com/VishnuSrivatsava/SocketSweep/blob/main/docs/troubleshooting.md
+    about: Common fixes for unauthorized devices, Samsung Auto Blocker, Xiaomi settings, and Linux udev rules.
