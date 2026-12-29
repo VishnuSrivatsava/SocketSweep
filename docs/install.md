@@ -10,7 +10,7 @@ AppImages include update information and a matching `.zsync` release asset for d
 
 ## Arch Linux (x86_64)
 
-Use the Linux AppImage. Make the downloaded AppImage executable, then open it ([AppImage instructions](https://docs.appimage.org/introduction/quickstart.html)). The `.deb` download is for Debian/Ubuntu; `pacman` requires an Arch package.
+Use the Linux AppImage. Make the downloaded AppImage executable, then open it ([AppImage instructions](https://docs.appimage.org/introduction/quickstart.html)). The `.deb` download is for Debian/Ubuntu; `pacman` requires an Arch package. The unofficial `socketsweep-bin` AUR package is currently orphaned and stuck on v1.1.0 (which still has the old Linux scan freeze), so use the AppImage instead.
 
 ## Windows updates
 
