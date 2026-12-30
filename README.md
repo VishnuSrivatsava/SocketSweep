@@ -52,6 +52,12 @@ To install the Microsoft Store version on Windows x64 using WinGet:
 winget install --id 9NZM7KHHSD1N --source msstore
 ```
 
+To install on macOS using the Homebrew tap:
+
+```bash
+brew install --cask vishnusrivatsava/tap/socketsweep
+```
+
 Your phone needs Android 12 or newer. See [install notes](docs/install.md)
 for opening the app on macOS the first time, AppImage updates, Arch Linux and
 Windows upgrades.
