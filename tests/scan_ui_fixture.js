@@ -1161,9 +1161,12 @@
     const trigger = target.querySelector('[aria-label^="Delete "]');
     trigger.focus();
     check(document.activeElement === trigger, "Search delete trigger cannot receive focus");
+    releaseDetail = null;
     holdDetail = true;
     const pendingConfirmation = pressKey("Enter");
     await waitFor(() => releaseDetail, "Delete detail request did not start");
+    await waitFor(() => [...document.querySelectorAll('section[aria-label="Search"] input[type="checkbox"]')].every(input => input.disabled),
+      "Search checkboxes stayed editable while confirmation loaded");
     const rescanTrigger = document.querySelector("#btn-rescan");
     rescanTrigger.focus();
     check(document.activeElement === rescanTrigger, "Focus did not move during the detail request");
@@ -1336,7 +1339,17 @@
     duplicateGroups()[0].querySelector('input[type="checkbox"]').click();
     await waitFor(() => document.querySelector("#duplicates-delete")
       && document.querySelector("#duplicates-selection").textContent.startsWith("2 extra copies selected"), "Duplicate selection missing");
+    releaseDetail = null;
+    holdDetail = true;
     document.querySelector("#duplicates-delete").click();
+    await waitFor(() => releaseDetail, "Duplicate detail request did not start");
+    await waitFor(() => keepRadios(duplicateGroups()[0]).every(radio => radio.disabled),
+      "Duplicate Keep radios stayed editable while confirmation loaded");
+    check(duplicateGroups()[0].querySelector('input[type="checkbox"]').disabled,
+      "Duplicate group checkbox stayed editable while confirmation loaded");
+    keepRadios(duplicateGroups()[0])[1].click();
+    check(keepRadios(duplicateGroups()[0])[2].checked, "Disabled Keep radio changed while confirmation loaded");
+    releaseDetail();
     await waitFor(() => button("NUKE 2 ITEMS"), "Duplicate review dialog missing");
     const reviewed = [...document.querySelectorAll('dialog[open] ul[aria-label="Items to delete"] li')].map(item => item.textContent);
     check(reviewed.length === 2 && reviewed.some(text => text.includes("file-10")) && reviewed.some(text => text.includes("file-8"))

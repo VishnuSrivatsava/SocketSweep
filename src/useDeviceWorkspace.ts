@@ -80,9 +80,11 @@ export function useDeviceWorkspace(
   const [scanData, setScanData] = useState<ScanResponse | null>(adopted);
   const snapshot = useRef<ScanResponse | null>(adopted);
   const [busy, setBusy] = useState(false);
+  const [reviewing, setReviewing] = useState(false);
   // The first scan starts on mount, so the workspace begins with its guard held.
   const actionPending = useRef(adopted === null);
   const confirmationRequest = useRef(0);
+  const reviewGuard = useRef<number | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<DeleteReview | null>(null);
   const activeRef = useRef(active);
   const { scanProgress, cancelling, runScan, cancelScan } = useScanRequest(toast);
@@ -93,12 +95,20 @@ export function useDeviceWorkspace(
     activeRef.current = active;
     if (!active) {
       confirmationRequest.current += 1;
+      if (reviewGuard.current !== null) {
+        reviewGuard.current = null;
+        actionPending.current = false;
+        setBusy(false);
+        setReviewing(false);
+      }
       setConfirmDelete(null);
     }
   }, [active]);
 
   /** Stops this phone's session and hands the tab back. The guard stays held. */
   const end = useCallback(async (failure: string | null) => {
+    reviewGuard.current = null;
+    setReviewing(false);
     actionPending.current = true;
     snapshot.current = null;
     confirmationRequest.current += 1;
@@ -148,7 +158,11 @@ export function useDeviceWorkspace(
   // ── Rescan ──────────────────────────────────────────────────────────────
   const handleRescan = useCallback(() => {
     const current = snapshot.current;
-    if (!current || actionPending.current) return;
+    // A pending confirmation review is read-only; rescan may supersede it.
+    if (!current || (actionPending.current && reviewGuard.current === null)) return;
+    reviewGuard.current = null;
+    setReviewing(false);
+    setBusy(false);
     actionPending.current = true;
     void scan(current.root_path, true);
   }, [scan]);
@@ -185,9 +199,13 @@ export function useDeviceWorkspace(
       return;
     }
     const request = ++confirmationRequest.current;
+    reviewGuard.current = request;
+    actionPending.current = true;
+    setBusy(true);
+    setReviewing(true);
     try {
       const items = await Promise.all(ids.map(id => getScanNode(scope, id)));
-      if (request === confirmationRequest.current && activeRef.current && !actionPending.current
+      if (request === confirmationRequest.current && activeRef.current && reviewGuard.current === request
         && sameScan(snapshot.current, scope) && items.every(item => item.node.can_delete)
         && (!archive || items.every(item => item.node.type === "file"))) {
         const { serial, generation, revision } = scope;
@@ -195,6 +213,13 @@ export function useDeviceWorkspace(
       }
     } catch (err) {
       if (request === confirmationRequest.current && sameScan(snapshot.current, scope)) toast(String(err), "error");
+    } finally {
+      if (reviewGuard.current === request) {
+        reviewGuard.current = null;
+        actionPending.current = false;
+        setBusy(false);
+        setReviewing(false);
+      }
     }
   }, [toast]);
   const handleNuke = useCallback((nodeIds: number | number[], trigger: HTMLButtonElement) => review(nodeIds, trigger, false), [review]);
@@ -528,7 +553,7 @@ export function useDeviceWorkspace(
   const status: WorkspaceStatus = { phase, busy, locked: confirmDelete !== null || exportState !== null || duplicateCheck !== null };
 
   return {
-    phase, statusText, scanData, busy, status, scanProgress, cancelScan, cancelling,
+    phase, statusText, scanData, busy, reviewing, status, scanProgress, cancelScan, cancelling,
     confirmDelete, handleRescan, handleDisconnect, handleNuke, handleArchive, executeDelete, cancelDelete,
     exportState, exportCancelling, handleExport, handleExportMany, handleUpload, handleDropMiss, handleCancelExport,
     duplicateCheck, handleFindDuplicates, handleCancelDuplicates, executeArchive,

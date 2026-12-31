@@ -43,6 +43,7 @@ export function DeviceWorkspace({ spec, label, active, pushToast, addLog, onEnde
           deviceLabel={label}
           disconnected={spec.disconnected}
           busy={workspace.busy}
+          reviewing={workspace.reviewing}
           onRescan={workspace.handleRescan}
           onDisconnect={workspace.handleDisconnect}
           onNuke={workspace.handleNuke}
