@@ -23,6 +23,7 @@ const report = () => ({
   status: "archived", folder: "/Users/me/Archive", count: 3,
   archived: [saved("a.mp4", 10, "/sdcard/DCIM/a.mp4"), saved("b.mp4", 20, "/sdcard/DCIM/b.mp4")],
   kept: [{ source: "/sdcard/DCIM/c.mp4", size: 5, reason: "Changed on the phone since the scan", copy: "/Users/me/Archive/c.mp4" }],
+  unknown: [],
   removed: { files: 2, dirs: 0, size: 30 }, summary: summary(6), stopped: null, cancelled: false, scan_lost: false, caveat: null,
 });
 const parse = (data, count = 3) => parseArchiveResult(JSON.stringify(data), scope, count);
@@ -44,6 +45,27 @@ test("nothing archived returns no scan; a lost scan returns none either", () => 
   assert.equal(parse(lost).scanLost, true);
   assert.throws(() => parse({ ...report(), scan_lost: true }), "a lost scan cannot come back");
   assert.throws(() => parse({ ...report(), summary: null }), "deletions must return the scan");
+});
+
+test("unconfirmed deletions reconcile separately and require scan_lost", () => {
+  const uncertain = {
+    ...report(),
+    archived: [saved("a.mp4", 10, "/sdcard/DCIM/a.mp4")],
+    unknown: [{ source: "/sdcard/DCIM/b.mp4", size: 20, reason: "Deletion could not be confirmed: Invalid deletion response", copy: "/Users/me/Archive/b.mp4" }],
+    kept: [{ source: "/sdcard/DCIM/c.mp4", size: 5, reason: "Copied and checked, but not deleted: Invalid deletion response", copy: "/Users/me/Archive/c.mp4" }],
+    removed: { files: 1, dirs: 0, size: 10 },
+    summary: null,
+    stopped: "Invalid deletion response",
+    scan_lost: true,
+  };
+  const parsed = parse(uncertain);
+  assert.equal(parsed.archived.length, 1);
+  assert.equal(parsed.unknown.length, 1);
+  assert.equal(parsed.kept.length, 1);
+  assert.throws(() => parse({ ...uncertain, scan_lost: false }), "unknown must mark the scan lost");
+  assert.throws(() => parse({ ...uncertain, unknown: [{ ...uncertain.unknown[0], copy: null }] }), "unknown must retain a copy path");
+  assert.throws(() => parse({ ...uncertain, kept: [{ ...uncertain.kept[0], source: "/sdcard/DCIM/b.mp4" }] }), "duplicate source across unknown and kept");
+  assert.throws(() => parse({ ...report(), unknown: "nope" }));
 });
 
 test("files missing, repeated or miscounted are rejected", () => {

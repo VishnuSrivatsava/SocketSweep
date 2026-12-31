@@ -29,18 +29,21 @@ A file stays on the phone when any step fails for it:
 
 - its copy failed, or the archive stopped before reaching it;
 - its copy did not read back as received;
+- the destination folder could not be synced after saving it;
 - it changed on the phone after the scan, or no longer matches its copy;
 - the phone could not read it to check;
 - the archive was cancelled before it was deleted.
 
 The first failed copy stops copying the rest, but copies made before it are
 still checked and deleted. Copies of kept files stay in the folder. The result
-says how many files were archived and how many kept; the diagnostic log lists
-each file with its reason.
+says how many files were archived, how many kept, and how many could not be
+confirmed; the diagnostic log lists each file with its reason.
 
 ## Cancelling and failures
 
 **Cancel** stops the run at the next file and deletes nothing more. If a
-delete itself fails on the phone, the scan is discarded like after any failed
-delete: reconnect and rescan before continuing. Everything archived before it
-remains archived.
+delete fails or loses its reply after being sent to the phone, that file is
+reported as unconfirmed rather than kept on the phone, the copy stays in the
+folder, and the scan is discarded like after any failed delete: reconnect and
+rescan before continuing. Everything confirmed archived before it remains
+archived.

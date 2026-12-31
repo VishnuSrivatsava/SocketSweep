@@ -123,7 +123,15 @@ pub(crate) fn save_and_check(
         offset = offset.saturating_add(file.size);
         // The copy on disk, not the bytes in flight, is what must match.
         match read_back(Path::new(&file.path), cancelled) {
-            Ok((length, digest)) if length == file.size && digest == file.sha256 => saved.push((index, file)),
+            Ok((length, digest)) if length == file.size && digest == file.sha256 => {
+                if let Some(caveat) = file.caveat {
+                    let reason = format!("Copied, but kept on the phone because the destination folder could not be synced: {caveat}");
+                    kept.push(Kept { index, reason: reason.clone(), copy: Some(file.path) });
+                    stopped = Some(reason);
+                    break;
+                }
+                saved.push((index, file));
+            }
             Ok(_) => {
                 let reason = "The saved copy does not read back as received".to_string();
                 kept.push(Kept { index, reason: reason.clone(), copy: Some(file.path) });
@@ -452,5 +460,28 @@ mod tests {
         assert_eq!(digest, format!("{:x}", Sha256::digest(b"on disk")));
         assert_eq!(read_back(&folder_file, &AtomicBool::new(true)), Err(CANCELLED.to_string()));
         std::fs::remove_file(folder_file).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dir_sync_failure_keeps_the_original_on_the_phone() {
+        use std::os::unix::fs::PermissionsExt;
+        // Root ignores mode 0300 and can still open the directory for sync.
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let mut fixture = Fixture::new("dir-sync-fail");
+        fixture.add("a.mp4", b"first video");
+        fixture.add("b.mp4", b"second video");
+        std::fs::set_permissions(&fixture.folder, std::fs::Permissions::from_mode(0o300)).unwrap();
+        let checked = fixture.run(&AtomicBool::new(false));
+        let _ = std::fs::set_permissions(&fixture.folder, std::fs::Permissions::from_mode(0o700));
+        assert_eq!(indexes(&checked), (vec![], vec![0, 1]));
+        assert!(checked.kept[0].reason.contains("could not be synced"), "{}", checked.kept[0].reason);
+        assert!(checked.kept[0].copy.as_deref().is_some_and(|copy| copy.ends_with("a.mp4")));
+        assert_eq!(checked.kept[1].reason, "Not copied: the archive stopped before this file");
+        assert!(checked.stopped.as_deref().is_some_and(|s| s.contains("directory sync failed")));
+        assert_eq!(std::fs::read(fixture.folder.join("a.mp4")).unwrap(), b"first video");
+        assert!(!fixture.phone.lock().unwrap().requests.iter().any(|req| req.starts_with("HASH ")));
     }
 }

@@ -354,8 +354,12 @@ fn active_connection(serial: &str) -> Result<session::Connection, String> {
 
 /// Send a one-line command to the daemon and read the full response.
 fn daemon_command(serial: &str, cmd: &str) -> Result<String, String> {
+    daemon_command_tracked(serial, cmd, &mut || {})
+}
+
+fn daemon_command_tracked(serial: &str, cmd: &str, on_dispatch: &mut dyn FnMut()) -> Result<String, String> {
     let connection = active_connection(serial)?;
-    daemon_command_at(connection.address, cmd, &connection.token, TCP_READ_TIMEOUT)
+    daemon_command_at_tracked(connection.address, cmd, &connection.token, TCP_READ_TIMEOUT, on_dispatch)
 }
 
 fn command_payload(cmd: &str, token: &str) -> Result<String, String> {
@@ -366,7 +370,18 @@ fn command_payload(cmd: &str, token: &str) -> Result<String, String> {
 }
 
 fn daemon_command_at(address: std::net::SocketAddr, cmd: &str, token: &str, timeout: Duration) -> Result<String, String> {
+    daemon_command_at_tracked(address, cmd, token, timeout, &mut || {})
+}
+
+fn daemon_command_at_tracked(
+    address: std::net::SocketAddr,
+    cmd: &str,
+    token: &str,
+    timeout: Duration,
+    on_dispatch: &mut dyn FnMut(),
+) -> Result<String, String> {
     let payload = command_payload(cmd, token)?;
+    let auth_prefix_len = format!("AUTH {token}\n").len();
     let deadline = std::time::Instant::now() + timeout;
     let left = || {
         let left = deadline.saturating_duration_since(std::time::Instant::now());
@@ -375,11 +390,19 @@ fn daemon_command_at(address: std::net::SocketAddr, cmd: &str, token: &str, time
     let mut stream = TcpStream::connect_timeout(&address, TCP_CONNECT_TIMEOUT.min(left()?))
         .map_err(|e| format!("Cannot connect to daemon at {address}: {e}"))?;
     let mut sent = 0;
+    let mut dispatched = false;
     while sent < payload.len() {
         stream.set_write_timeout(Some(TCP_CONNECT_TIMEOUT.min(left()?))).map_err(|e| e.to_string())?;
         match stream.write(&payload.as_bytes()[sent..]) {
             Ok(0) => return Err("Daemon command connection closed".into()),
-            Ok(n) => sent += n,
+            Ok(n) => {
+                sent += n;
+                // Only mark dispatched once command bytes past AUTH enter the socket.
+                if !dispatched && sent > auth_prefix_len {
+                    dispatched = true;
+                    on_dispatch();
+                }
+            }
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(format!("Failed to send command to daemon: {e}")),
         }
@@ -1005,30 +1028,60 @@ fn delete_items(serial: String, generation: String, revision: u32, node_ids: Vec
     with_catalog(&serial, |catalog| catalog.check_delete_many(&generation, revision, &node_ids))?;
     let total = node_ids.len();
     let mut last = delete_in_order(&serial, &generation, revision, &node_ids, &|_| Ok(()))
-        .map_err(|(done, _, error)| format!("Deleted {done} of {total} items, then stopped: {error}"))?;
+        .map_err(|failure| {
+            if failure.dispatched {
+                format!("Deleted {} confirmed of {total} items (1 unconfirmed; rescan required): {}", failure.done, failure.error)
+            } else {
+                format!("Deleted {} of {total} items, then stopped: {}", failure.done, failure.error)
+            }
+        })?;
     last["message"] = format!("Deleted {total} items").into();
     Ok(last.to_string())
+}
+
+struct DeleteFailure {
+    done: usize,
+    /// True once `DELETE` was sent without receiving a confirmed `ok` reply.
+    dispatched: bool,
+    last: serde_json::Value,
+    error: String,
 }
 
 /// Deletes checked items in order; the caller holds the operation lock and
 /// has run `check_delete_many`. `before` runs ahead of each item and may stop
 /// the run. Returns the last result with `removed` totalled over every item,
-/// or how many were deleted, the partial totals and the error that stopped it.
-#[allow(clippy::type_complexity)]
+/// or how many were confirmed, whether the next item was already sent, the
+/// partial totals and the error that stopped it.
 fn delete_in_order(
     serial: &str,
     generation: &str,
     revision: u32,
     node_ids: &[u32],
     before: &dyn Fn(usize) -> Result<(), String>,
-) -> Result<serde_json::Value, (usize, serde_json::Value, String)> {
+) -> Result<serde_json::Value, DeleteFailure> {
+    delete_in_order_with(serial, generation, revision, node_ids, before, &|serial, path, on_dispatch| {
+        daemon_command_tracked(serial, &format!("DELETE {path}"), on_dispatch)
+    })
+}
+
+fn delete_in_order_with(
+    serial: &str,
+    generation: &str,
+    revision: u32,
+    node_ids: &[u32],
+    before: &dyn Fn(usize) -> Result<(), String>,
+    send: &dyn Fn(&str, &str, &mut dyn FnMut()) -> Result<String, String>,
+) -> Result<serde_json::Value, DeleteFailure> {
     let (mut size, mut files, mut dirs) = (0_u64, 0_u64, 0_u64);
     let mut last = serde_json::Value::Null;
     for (done, (node_id, revision)) in node_ids.iter().zip(revision..).enumerate() {
+        let mut dispatched = false;
         let step = (|| {
             before(done)?;
             let plan = with_catalog(serial, |catalog| catalog.prepare_delete(generation, revision, *node_id))?;
-            let response = daemon_command(serial, &format!("DELETE {}", plan.path));
+            let response = send(serial, &plan.path, &mut || {
+                dispatched = true;
+            });
             let raw = finish_delete(serial, &plan, response)?;
             serde_json::from_str::<serde_json::Value>(&raw).map_err(|_| "Invalid deletion result".to_string())
         })();
@@ -1042,7 +1095,7 @@ fn delete_in_order(
             }
             Err(error) => {
                 last["removed"] = serde_json::json!({ "size": size, "files": files, "dirs": dirs });
-                return Err((done, last, error));
+                return Err(DeleteFailure { done, dispatched, last, error });
             }
         }
     }
@@ -1578,6 +1631,7 @@ async fn archive_files(
     let mut kept = checked.kept;
     let mut stopped = checked.stopped;
     let mut archived: Vec<(usize, export::Saved)> = Vec::new();
+    let mut unknown: Vec<(usize, export::Saved, String)> = Vec::new();
     let mut deletion = serde_json::Value::Null;
     let mut scan_lost = false;
     if !checked.verified.is_empty() {
@@ -1603,25 +1657,32 @@ async fn archive_files(
         };
         let outcome = match ready {
             Ok(()) => delete_in_order(&serial, &generation, revision, &ids, &before),
-            Err(error) => Err((0, serde_json::Value::Null, error)),
+            Err(error) => Err(DeleteFailure { done: 0, dispatched: false, last: serde_json::Value::Null, error }),
         };
-        let deleted = match outcome {
+        let (deleted, in_flight_unknown) = match outcome {
             Ok(value) => {
                 deletion = value;
-                ids.len()
+                (ids.len(), false)
             }
-            Err((done, value, error)) => {
-                deletion = value;
-                let error = if cancelled.load(Ordering::SeqCst) { archive::CANCELLED.to_string() } else { error };
+            Err(failure) => {
+                deletion = failure.last;
+                let error = if cancelled.load(Ordering::SeqCst) && !failure.dispatched { archive::CANCELLED.to_string() } else { failure.error };
                 // A failed DELETE discards the scan; a refusal before it does not.
-                scan_lost = with_catalog(&serial, |catalog| catalog.require_scope(&generation, revision + done as u32)).is_err();
+                scan_lost = failure.dispatched
+                    || with_catalog(&serial, |catalog| catalog.require_scope(&generation, revision + failure.done as u32)).is_err();
                 stopped = Some(error.clone());
-                done
+                (failure.done, failure.dispatched)
             }
         };
         for (position, (index, file)) in checked.verified.into_iter().enumerate() {
             if position < deleted {
                 archived.push((index, file));
+            } else if in_flight_unknown && position == deleted {
+                let reason = match &stopped {
+                    Some(error) => format!("Deletion could not be confirmed: {error}"),
+                    None => "Deletion could not be confirmed".into(),
+                };
+                unknown.push((index, file, reason));
             } else {
                 let reason = match &stopped {
                     Some(error) => format!("Copied and checked, but not deleted: {error}"),
@@ -1653,6 +1714,12 @@ async fn archive_files(
             "size": items[kept.index].plan.size,
             "reason": kept.reason,
             "copy": kept.copy,
+        })).collect::<Vec<_>>(),
+        "unknown": unknown.iter().map(|(index, file, reason)| serde_json::json!({
+            "source": items[*index].plan.path,
+            "size": items[*index].plan.size,
+            "reason": reason,
+            "copy": file.path,
         })).collect::<Vec<_>>(),
         "removed": removed,
         "summary": summary,
@@ -2138,5 +2205,118 @@ mod tests {
         drop(guard);
         let elapsed = waiter.join().unwrap();
         assert!(elapsed >= Duration::from_millis(40) && elapsed < Duration::from_secs(1), "{elapsed:?}");
+    }
+
+    #[test]
+    fn delete_in_order_distinguishes_dispatched_failures_from_unsent_stops() {
+        let _globals = TEST_GLOBALS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let serial = "delete-order-test";
+        let make_catalog = || {
+            let mut bytes = Vec::new();
+            let push = |out: &mut Vec<u8>, kind: &str, data: serde_json::Value| {
+                // Keep `type` before `data` to match the scan stream wire contract.
+                let body = format!(r#"{{"type":"{kind}","data":{data}}}"#);
+                out.extend_from_slice(&(body.len() as u32).to_be_bytes());
+                out.extend_from_slice(body.as_bytes());
+            };
+            push(&mut bytes, "started", serde_json::json!({
+                "stream_version": 2, "root": "/sdcard", "read_only": false
+            }));
+            push(&mut bytes, "entries", serde_json::json!({
+                "entries": [
+                    {"id": 0, "parent": null, "name": "sdcard", "kind": "directory", "size": 0, "mtime": 1, "counted": true},
+                    {"id": 1, "parent": 0, "name": "a.jpg", "kind": "file", "size": 5, "mtime": 1, "counted": true},
+                    {"id": 2, "parent": 0, "name": "b.jpg", "kind": "file", "size": 7, "mtime": 1, "counted": true},
+                    {"id": 3, "parent": 0, "name": "c.jpg", "kind": "file", "size": 9, "mtime": 1, "counted": true}
+                ]
+            }));
+            let wire_bytes = bytes.len();
+            push(&mut bytes, "done", serde_json::json!({
+                "total_files": 3, "total_dirs": 1, "total_size": 21,
+                "errors": 0, "skipped": 0, "scan_time_ms": 1, "scan_threads": 1,
+                "serialize_ms": 0, "send_ms": 0, "bytes_sent": wire_bytes
+            }));
+            let response = scan_stream::read(&mut std::io::Cursor::new(bytes), false, |_| Ok(())).unwrap();
+            scan_store::Catalog::new(response, "gen-1".into()).for_device(serial.into())
+        };
+
+        // Case 1: first DELETE succeeds, second DELETE loses its reply after dispatch.
+        use std::sync::atomic::AtomicUsize;
+        scan_stores().unwrap().insert(serial.into(), make_catalog());
+        let calls = AtomicUsize::new(0);
+        let err = delete_in_order_with(serial, "gen-1", 0, &[1, 2, 3], &|_| Ok(()), &|_, _, on_dispatch| {
+            on_dispatch();
+            if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                Ok(r#"{"status":"ok","message":"deleted"}"#.into())
+            } else {
+                Err("connection lost".into())
+            }
+        }).err().expect("lost reply must fail");
+        assert_eq!(err.done, 1);
+        assert!(err.dispatched, "lost reply after sending DELETE must be marked dispatched");
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "third item must never be attempted");
+        assert!(!scan_stores().unwrap().contains_key(serial), "scan must be discarded");
+
+        // Case 2: stopped by `before` ahead of the second DELETE -> not dispatched.
+        scan_stores().unwrap().insert(serial.into(), make_catalog());
+        let calls = AtomicUsize::new(0);
+        let err = delete_in_order_with(serial, "gen-1", 0, &[1, 2, 3], &|done| {
+            if done == 1 { Err(archive::CANCELLED.into()) } else { Ok(()) }
+        }, &|_, _, on_dispatch| {
+            on_dispatch();
+            calls.fetch_add(1, Ordering::SeqCst);
+            Ok(r#"{"status":"ok","message":"deleted"}"#.into())
+        }).err().expect("cancel must stop");
+        assert_eq!(err.done, 1);
+        assert!(!err.dispatched, "stop before sending DELETE must not be marked dispatched");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // Case 3: connection fails before command bytes are sent -> not dispatched.
+        scan_stores().unwrap().insert(serial.into(), make_catalog());
+        let calls = AtomicUsize::new(0);
+        let err = delete_in_order_with(serial, "gen-1", 0, &[1, 2, 3], &|_| Ok(()), &|_, _, on_dispatch| {
+            if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                on_dispatch();
+                Ok(r#"{"status":"ok","message":"deleted"}"#.into())
+            } else {
+                Err("Cannot connect to daemon".into())
+            }
+        }).err().expect("connect failure must stop");
+        assert_eq!(err.done, 1);
+        assert!(!err.dispatched, "failure before sending command bytes must not be marked dispatched");
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert!(!scan_stores().unwrap().contains_key(serial), "scan must be discarded");
+        scan_stores().unwrap().remove(serial);
+        scan_history::clear_comparison(serial);
+    }
+
+    #[test]
+    fn daemon_command_at_tracked_reports_dispatch_only_after_command_bytes_are_written() {
+        // Connect failure to a closed port must not mark dispatch.
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed_addr = closed.local_addr().unwrap();
+        drop(closed);
+        let mut dispatched = false;
+        let err = daemon_command_at_tracked(closed_addr, "DELETE /sdcard/a", "token", Duration::from_millis(500), &mut || {
+            dispatched = true;
+        }).unwrap_err();
+        assert!(err.starts_with("Cannot connect to daemon"), "{err}");
+        assert!(!dispatched);
+
+        // Once command bytes past AUTH are written, even an empty/aborted reply counts as dispatched.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 256];
+            let _ = stream.read(&mut buf);
+        });
+        let mut dispatched = false;
+        let result = daemon_command_at_tracked(addr, "DELETE /sdcard/a", "token", Duration::from_secs(2), &mut || {
+            dispatched = true;
+        });
+        server.join().unwrap();
+        assert!(dispatched, "command bytes written to daemon must mark dispatched");
+        assert_eq!(result.unwrap(), "");
     }
 }
