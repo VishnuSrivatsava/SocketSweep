@@ -20,6 +20,7 @@
   let releaseUpload = null;
   const eventListeners = [];
   let releaseArchive = null;
+  let archiveOutcome = "partial";
   let duplicateSet = null;
   let releaseDuplicates = null;
   let cancelledDuplicates = false;
@@ -428,6 +429,15 @@
         await new Promise(resolve => { releaseArchive = resolve; });
         releaseArchive = null;
         // The first two copies match the phone; the third changed and stays.
+        if (archiveOutcome === "unknown") {
+          const archived = files.slice(0, 1);
+          return JSON.stringify({ status: "archived", folder: "/Users/fixture/Archive", count: 3,
+            archived: archived.map(file => ({ name: file.node.name, path: `/Users/fixture/Archive/${file.node.name}`, size: file.node.size, sha256: "b".repeat(64), source: file.path })),
+            unknown: [{ source: files[1].path, size: files[1].node.size, reason: "Deletion could not be confirmed: connection lost", copy: `/Users/fixture/Archive/${files[1].node.name}` }],
+            kept: [{ source: files[2].path, size: files[2].node.size, reason: "Copied and checked, but not deleted: connection lost", copy: `/Users/fixture/Archive/${files[2].node.name}` }],
+            removed: { files: 1, dirs: 0, size: archived.reduce((sum, file) => sum + file.node.size, 0) },
+            summary: null, stopped: "connection lost", cancelled: false, scan_lost: true, caveat: null });
+        }
         const archived = files.slice(0, 2);
         rootChildren = rootChildren.filter(item => !archived.some(file => file.node.id === item.id));
         revision += archived.length;
@@ -480,7 +490,7 @@
   const report = (passed, error) => {
     const output = document.createElement("pre");
     output.id = "scan-test-report";
-    output.textContent = JSON.stringify({ fixture: "scan-ui", passed, error, ipc_calls: calls.length, wide_paging: widePaging, expanded_tree: expandedTree, checks: passed ? ["offline fonts under CSP", "bounded collapsed discovery diagnostics", "discovery retry recovery", "setup alignment", "result fonts", "file label semantics", "usable file workspace", "keyboard storage map visibility", "file view sort, age filter and dates", "collapsible diagnostics", "complete paging", "directory paging focus and retries", "expanded-tree row growth and keyboard focus", "first-scan comparison", "unchanged comparison after rescan", "deletion delta comparison", "cross-device comparison isolation", "bounded package-folder paging and coverage", "analysis paging keyboard focus", "package query retries and stale replies", "bounded file-type totals", "file-type retry and malformed response", "file-type generation and deletion revision", "file-type coverage and empty scan", "file-type drilldown paging, keyboard and revision", "bounded largest files", "late largest response", "largest query retry", "malformed largest response recovery", "largest ID-only deletion", "largest read-only guards", "largest folder navigation without rescanning", "bounded search results", "scoped search selection", "search page selection", "late search response", "search retry and malformed response", "search ID-only deletion", "bulk search save", "bulk search deletion review", "archive review, progress and partial report", "safe-to-clear rules, review and folder links", "duplicate check, keep choice and reviewed deletion", "read-only search deletion disabled", "late zoom", "Other tile", "stale confirmation", "exact confirmation whitespace", "reachable long-path confirmation", "native modal keyboard focus and cancellation", "ID-only deletion", "revision refresh", "partial failure", "read-only", "acknowledged shutdown", "unconfirmed shutdown", "reconnect", "stop action ordering", "duplicate rescan guard", "rescan failure recovery", "rescan cancellation recovery", "toast dismissal integration", "bounded diagnostic integration"] : undefined });
+    output.textContent = JSON.stringify({ fixture: "scan-ui", passed, error, ipc_calls: calls.length, wide_paging: widePaging, expanded_tree: expandedTree, checks: passed ? ["offline fonts under CSP", "bounded collapsed discovery diagnostics", "discovery retry recovery", "setup alignment", "result fonts", "file label semantics", "usable file workspace", "keyboard storage map visibility", "file view sort, age filter and dates", "collapsible diagnostics", "complete paging", "directory paging focus and retries", "expanded-tree row growth and keyboard focus", "first-scan comparison", "unchanged comparison after rescan", "deletion delta comparison", "cross-device comparison isolation", "bounded package-folder paging and coverage", "analysis paging keyboard focus", "package query retries and stale replies", "bounded file-type totals", "file-type retry and malformed response", "file-type generation and deletion revision", "file-type coverage and empty scan", "file-type drilldown paging, keyboard and revision", "bounded largest files", "late largest response", "largest query retry", "malformed largest response recovery", "largest ID-only deletion", "largest read-only guards", "largest folder navigation without rescanning", "bounded search results", "scoped search selection", "search page selection", "late search response", "search retry and malformed response", "search ID-only deletion", "bulk search save", "bulk search deletion review", "archive review, progress and partial report", "archive unconfirmed deletion warning and shutdown", "safe-to-clear rules, review and folder links", "duplicate check, keep choice and reviewed deletion", "read-only search deletion disabled", "late zoom", "Other tile", "stale confirmation", "exact confirmation whitespace", "reachable long-path confirmation", "native modal keyboard focus and cancellation", "ID-only deletion", "revision refresh", "partial failure", "read-only", "acknowledged shutdown", "unconfirmed shutdown", "reconnect", "stop action ordering", "duplicate rescan guard", "rescan failure recovery", "rescan cancellation recovery", "toast dismissal integration", "bounded diagnostic integration"] : undefined });
     document.body.append(output);
     void fetch("/report", { method: "POST", body: output.textContent }).then(() => {
       if (passed) location.replace("/tests/toast_lifecycle_fixture.html");
@@ -1966,6 +1976,36 @@
       "Uploaded Dropped with 2 files (10 B) to large-folder."), "Drop upload result missing");
     const dropped = calls.filter(call => call.command === "upload_dropped");
     check(dropped.length === 1 && dropped[0].args.nodeId === Number(dropFolder.dataset.uploadFolder), "The drop did not upload into its folder");
+    // Unconfirmed archive deletion: alert toast, copy path logged, and session ends.
+    archiveOutcome = "unknown";
+    button("Search").click();
+    await waitFor(searchField, "Search unavailable before unconfirmed archive check");
+    searchFor("file");
+    await waitFor(() => searchRows().length >= 3, "Search results missing before unconfirmed archive check");
+    searchRows().slice(0, 3).forEach(row => searchCheckbox(row).click());
+    await waitFor(() => selectionCount() === "3 files selected" && button("Archive selected"), "Archive selected missing for unconfirmed check");
+    const stopsBeforeUnknownArchive = calls.filter(call => call.command === "stop_daemon").length;
+    button("Archive selected").click();
+    await waitFor(() => button("ARCHIVE 3 FILES"), "Archive review dialog missing for unconfirmed check");
+    button("ARCHIVE 3 FILES").click();
+    await waitFor(() => releaseArchive, "Unconfirmed archive request did not start");
+    releaseArchive();
+    await waitFor(() => document.querySelector("#btn-connect") && !document.querySelector("#btn-connect").disabled,
+      "Unconfirmed archive deletion did not end the session");
+    check(calls.filter(call => call.command === "stop_daemon").length === stopsBeforeUnknownArchive + 1,
+      "Unconfirmed archive deletion did not stop the daemon session");
+    check(rows().length === 0, "Unconfirmed archive deletion retained scan rows");
+    const unknownAlert = [...document.querySelectorAll('#toast-container [role="alert"]')]
+      .find(item => item.textContent.includes("1 unconfirmed (rescan the phone)"));
+    check(unknownAlert && unknownAlert.textContent.includes("Archived 1 of 3 files")
+      && unknownAlert.textContent.includes("1 kept on the phone")
+      && unknownAlert.textContent.includes("connection lost"),
+      "Unconfirmed archive warning toast missing or inaccurate");
+    check(document.body.textContent.includes("[ARCHIVE] Unconfirmed")
+      && document.body.textContent.includes("Rescan before relying on the phone copy.")
+      && document.body.textContent.includes("/Users/fixture/Archive/"),
+      "Unconfirmed archive diagnostic log missing copy path or rescan advice");
+    archiveOutcome = "partial";
     check(violations.length === 0, `CSP blocked resources: ${violations.join(", ")}`);
     const fonts = performance.getEntriesByType("resource").filter(entry => entry.name.includes(".woff2"));
     check(fonts.length === 13 && fonts.every(entry => new URL(entry.name).origin === location.origin), "Fonts are missing or fetched off-site");

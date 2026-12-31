@@ -468,8 +468,19 @@ export function useDeviceWorkspace(
       if (exportActive.current !== archiveId || !sameScan(snapshot.current, target)) return;
       const message = errorText(err);
       const cancelled = message === "Archive cancelled";
-      toast(message, cancelled ? "info" : "error");
-      log(cancelled ? "[ARCHIVE] Cancelled; nothing was deleted." : `[ERROR] Archive failed before deleting anything: ${message}`);
+      toast(
+        cancelled ? message : `${message}. Reconnect and rescan before continuing.`,
+        cancelled ? "info" : "error",
+      );
+      log(
+        cancelled
+          ? "[ARCHIVE] Cancelled; nothing was deleted."
+          : `[ERROR] Archive failed; the outcome could not be confirmed: ${message}. Reconnect and rescan before continuing.`,
+      );
+      if (!cancelled) {
+        ended = true;
+        await end(`Archive failed: ${message}. Reconnect and rescan before continuing.`);
+      }
     } finally {
       if (exportActive.current === archiveId) {
         exportActive.current = null;

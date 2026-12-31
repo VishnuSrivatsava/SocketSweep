@@ -354,8 +354,12 @@ fn active_connection(serial: &str) -> Result<session::Connection, String> {
 
 /// Send a one-line command to the daemon and read the full response.
 fn daemon_command(serial: &str, cmd: &str) -> Result<String, String> {
+    daemon_command_tracked(serial, cmd, &mut || {})
+}
+
+fn daemon_command_tracked(serial: &str, cmd: &str, on_dispatch: &mut dyn FnMut()) -> Result<String, String> {
     let connection = active_connection(serial)?;
-    daemon_command_at(connection.address, cmd, &connection.token, TCP_READ_TIMEOUT)
+    daemon_command_at_tracked(connection.address, cmd, &connection.token, TCP_READ_TIMEOUT, on_dispatch)
 }
 
 fn command_payload(cmd: &str, token: &str) -> Result<String, String> {
@@ -366,7 +370,18 @@ fn command_payload(cmd: &str, token: &str) -> Result<String, String> {
 }
 
 fn daemon_command_at(address: std::net::SocketAddr, cmd: &str, token: &str, timeout: Duration) -> Result<String, String> {
+    daemon_command_at_tracked(address, cmd, token, timeout, &mut || {})
+}
+
+fn daemon_command_at_tracked(
+    address: std::net::SocketAddr,
+    cmd: &str,
+    token: &str,
+    timeout: Duration,
+    on_dispatch: &mut dyn FnMut(),
+) -> Result<String, String> {
     let payload = command_payload(cmd, token)?;
+    let auth_prefix_len = format!("AUTH {token}\n").len();
     let deadline = std::time::Instant::now() + timeout;
     let left = || {
         let left = deadline.saturating_duration_since(std::time::Instant::now());
@@ -375,11 +390,19 @@ fn daemon_command_at(address: std::net::SocketAddr, cmd: &str, token: &str, time
     let mut stream = TcpStream::connect_timeout(&address, TCP_CONNECT_TIMEOUT.min(left()?))
         .map_err(|e| format!("Cannot connect to daemon at {address}: {e}"))?;
     let mut sent = 0;
+    let mut dispatched = false;
     while sent < payload.len() {
         stream.set_write_timeout(Some(TCP_CONNECT_TIMEOUT.min(left()?))).map_err(|e| e.to_string())?;
         match stream.write(&payload.as_bytes()[sent..]) {
             Ok(0) => return Err("Daemon command connection closed".into()),
-            Ok(n) => sent += n,
+            Ok(n) => {
+                sent += n;
+                // Only mark dispatched once command bytes past AUTH enter the socket.
+                if !dispatched && sent > auth_prefix_len {
+                    dispatched = true;
+                    on_dispatch();
+                }
+            }
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(format!("Failed to send command to daemon: {e}")),
         }
@@ -1036,8 +1059,8 @@ fn delete_in_order(
     node_ids: &[u32],
     before: &dyn Fn(usize) -> Result<(), String>,
 ) -> Result<serde_json::Value, DeleteFailure> {
-    delete_in_order_with(serial, generation, revision, node_ids, before, &|serial, path| {
-        daemon_command(serial, &format!("DELETE {path}"))
+    delete_in_order_with(serial, generation, revision, node_ids, before, &|serial, path, on_dispatch| {
+        daemon_command_tracked(serial, &format!("DELETE {path}"), on_dispatch)
     })
 }
 
@@ -1047,7 +1070,7 @@ fn delete_in_order_with(
     revision: u32,
     node_ids: &[u32],
     before: &dyn Fn(usize) -> Result<(), String>,
-    send: &dyn Fn(&str, &str) -> Result<String, String>,
+    send: &dyn Fn(&str, &str, &mut dyn FnMut()) -> Result<String, String>,
 ) -> Result<serde_json::Value, DeleteFailure> {
     let (mut size, mut files, mut dirs) = (0_u64, 0_u64, 0_u64);
     let mut last = serde_json::Value::Null;
@@ -1056,8 +1079,9 @@ fn delete_in_order_with(
         let step = (|| {
             before(done)?;
             let plan = with_catalog(serial, |catalog| catalog.prepare_delete(generation, revision, *node_id))?;
-            dispatched = true;
-            let response = send(serial, &plan.path);
+            let response = send(serial, &plan.path, &mut || {
+                dispatched = true;
+            });
             let raw = finish_delete(serial, &plan, response)?;
             serde_json::from_str::<serde_json::Value>(&raw).map_err(|_| "Invalid deletion result".to_string())
         })();
@@ -2220,7 +2244,8 @@ mod tests {
         use std::sync::atomic::AtomicUsize;
         scan_stores().unwrap().insert(serial.into(), make_catalog());
         let calls = AtomicUsize::new(0);
-        let err = delete_in_order_with(serial, "gen-1", 0, &[1, 2, 3], &|_| Ok(()), &|_, _| {
+        let err = delete_in_order_with(serial, "gen-1", 0, &[1, 2, 3], &|_| Ok(()), &|_, _, on_dispatch| {
+            on_dispatch();
             if calls.fetch_add(1, Ordering::SeqCst) == 0 {
                 Ok(r#"{"status":"ok","message":"deleted"}"#.into())
             } else {
@@ -2237,14 +2262,61 @@ mod tests {
         let calls = AtomicUsize::new(0);
         let err = delete_in_order_with(serial, "gen-1", 0, &[1, 2, 3], &|done| {
             if done == 1 { Err(archive::CANCELLED.into()) } else { Ok(()) }
-        }, &|_, _| {
+        }, &|_, _, on_dispatch| {
+            on_dispatch();
             calls.fetch_add(1, Ordering::SeqCst);
             Ok(r#"{"status":"ok","message":"deleted"}"#.into())
         }).err().expect("cancel must stop");
         assert_eq!(err.done, 1);
         assert!(!err.dispatched, "stop before sending DELETE must not be marked dispatched");
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // Case 3: connection fails before command bytes are sent -> not dispatched.
+        scan_stores().unwrap().insert(serial.into(), make_catalog());
+        let calls = AtomicUsize::new(0);
+        let err = delete_in_order_with(serial, "gen-1", 0, &[1, 2, 3], &|_| Ok(()), &|_, _, on_dispatch| {
+            if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                on_dispatch();
+                Ok(r#"{"status":"ok","message":"deleted"}"#.into())
+            } else {
+                Err("Cannot connect to daemon".into())
+            }
+        }).err().expect("connect failure must stop");
+        assert_eq!(err.done, 1);
+        assert!(!err.dispatched, "failure before sending command bytes must not be marked dispatched");
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert!(!scan_stores().unwrap().contains_key(serial), "scan must be discarded");
         scan_stores().unwrap().remove(serial);
         scan_history::clear_comparison(serial);
+    }
+
+    #[test]
+    fn daemon_command_at_tracked_reports_dispatch_only_after_command_bytes_are_written() {
+        // Connect failure to a closed port must not mark dispatch.
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed_addr = closed.local_addr().unwrap();
+        drop(closed);
+        let mut dispatched = false;
+        let err = daemon_command_at_tracked(closed_addr, "DELETE /sdcard/a", "token", Duration::from_millis(500), &mut || {
+            dispatched = true;
+        }).unwrap_err();
+        assert!(err.starts_with("Cannot connect to daemon"), "{err}");
+        assert!(!dispatched);
+
+        // Once command bytes past AUTH are written, even an empty/aborted reply counts as dispatched.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 256];
+            let _ = stream.read(&mut buf);
+        });
+        let mut dispatched = false;
+        let result = daemon_command_at_tracked(addr, "DELETE /sdcard/a", "token", Duration::from_secs(2), &mut || {
+            dispatched = true;
+        });
+        server.join().unwrap();
+        assert!(dispatched, "command bytes written to daemon must mark dispatched");
+        assert_eq!(result.unwrap(), "");
     }
 }
