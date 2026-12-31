@@ -256,27 +256,28 @@ mod tests {
         }
         let root_name = root.rsplit('/').next().filter(|name| !name.is_empty()).unwrap_or("/");
         let total: u64 = leaves.iter().map(|leaf| leaf.1).sum();
-        let mut entries = vec![json!({"id":0,"parent":null,"name":root_name,"kind":"directory","size":0,"counted":true})];
+        let mut entries = vec![json!({"id":0,"parent":null,"name":root_name,"kind":"directory","size":0,"mtime":now(),"mtime_nsec":0,"dev":1,"ino":1,"counted":true})];
         let mut ids = BTreeMap::from([(String::new(), 0)]);
         for (path, &(kind, size, age)) in &paths {
             let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
             let id = entries.len();
-            let mut entry = json!({"id":id,"parent":ids[parent],"name":name,"kind":kind,"size":size,"counted":true});
+            let mut entry = json!({"id":id,"parent":ids[parent],"name":name,"kind":kind,"size":size,"mtime":now(),"mtime_nsec":0,"dev":1,"ino":id as u64 + 1,"counted":true});
             if let Some(days) = age {
                 entry["mtime"] = json!(now() - days * DAY);
             }
             entries.push(entry);
             ids.insert(path.clone(), id);
         }
-        let mut bytes = frame("started", json!({"stream_version":2,"root":root,"read_only":false}));
+        let mut bytes = frame("started", json!({"stream_version":2,"root":root,"identity":true,"read_only":false}));
         for batch in entries.chunks(128) {
             bytes.extend(frame("entries", json!({"entries":batch})));
         }
         let files = leaves.len();
         let dirs = entries.len() - files;
         bytes.extend(frame("done", json!({"total_files":files,"total_dirs":dirs,"total_size":total,
-            "errors":0,"skipped":0,"scan_time_ms":1,"scan_threads":1,"serialize_ms":0,"send_ms":0,"bytes_sent":bytes.len()})));
-        let response: Response = scan_stream::read(&mut std::io::Cursor::new(bytes), false, |_| Ok(())).unwrap();
+            "errors":0,"skipped":0,"scan_time_ms":1,"scan_threads":1,"serialize_ms":0,"send_ms":0,"bytes_sent":bytes.len(),
+            "unreadable_directories":{"ids":[],"omitted":0}})));
+        let response: Response = scan_stream::read_checked(&mut std::io::Cursor::new(bytes), false, true, |_| Ok(())).unwrap();
         Catalog::new(response, "generation-a".into())
     }
 

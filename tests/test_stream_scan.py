@@ -277,7 +277,8 @@ class StreamScanTests(DaemonHarness):
         for key in ['total_files', 'total_dirs', 'total_size', 'errors', 'skipped']:
             self.assertEqual(done[key], legacy[key], key)
         self.assertEqual(done['errors'], 1)
-        self.assertEqual(done['unreadable_directories'], dict(ids=[], omitted=0))
+        expected_ids = [] if self.read_only else [127]
+        self.assertEqual(done['unreadable_directories'], dict(ids=expected_ids, omitted=0))
 
     def test_extra_command_bytes_abort_the_stream(self):
         with socket.create_connection(('127.0.0.1', self.port), timeout=3) as client:

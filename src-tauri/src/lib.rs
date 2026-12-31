@@ -28,6 +28,7 @@ mod duplicates;
 mod export;
 mod upload;
 mod scan_stream;
+mod checked_delete;
 mod scan_store;
 #[cfg(all(windows, feature = "msix-history-test"))]
 mod msix_history_test;
@@ -443,6 +444,7 @@ struct DaemonStatus {
     scan_stream_version: Option<u32>,
     scan_directory_errors: Option<bool>,
     upload_folders: Option<bool>,
+    checked_delete_v1: Option<bool>,
     uid: Option<u32>,
     read_only: Option<bool>,
 }
@@ -700,7 +702,9 @@ fn run_scan(
     if let Some(session) = sessions()?.get_mut(&serial) {
         session.note_scan_root(&effective_root);
     }
-    let command = if connection.scan_directory_errors {
+    let command = if connection.checked_delete_v1 {
+        "SCAN_CHECKED"
+    } else if connection.scan_directory_errors {
         "SCAN_DETAIL"
     } else {
         "SCAN_STREAM"
@@ -745,9 +749,10 @@ fn run_scan(
         stream
             .write_all(payload.as_bytes())
             .map_err(|e| format!("Failed to send scan command: {e}"))?;
-        let response = scan_stream::read(
+        let response = scan_stream::read_checked(
             &mut scan_stream::SocketReader::new(&mut stream),
             read_only,
+            connection.checked_delete_v1,
             |progress| {
                 if cancelled.load(Ordering::SeqCst) {
                     return Err("Scan cancelled".into());
@@ -766,7 +771,10 @@ fn run_scan(
                     .map_err(|e| format!("Cannot deliver scan progress: {e}"))
             },
         )?;
-        if response.unreadable_directories.is_some() != connection.scan_directory_errors {
+        if response.unreadable_directories.is_some()
+            != (connection.scan_directory_errors || connection.checked_delete_v1)
+            || response.checked_delete != connection.checked_delete_v1
+        {
             return Err("Scan directory diagnostics do not match the daemon's capabilities".into());
         }
         if !read_only {
@@ -1008,8 +1016,33 @@ fn get_scan_node(serial: String, generation: String, revision: u32, node_id: u32
 fn delete_item(serial: String, generation: String, revision: u32, node_id: u32) -> Result<String, String> {
     lock_operation!(&serial);
     let plan = with_catalog(&serial, |catalog| catalog.prepare_delete(&generation, revision, node_id))?;
-    let response = daemon_command(&serial, &format!("DELETE {}", plan.path));
+    let response = send_checked_delete(&serial, &generation, revision, &plan, &mut || {});
     finish_delete(&serial, &plan, response)
+}
+
+fn send_checked_delete(
+    serial: &str,
+    generation: &str,
+    revision: u32,
+    plan: &scan_store::DeletePlan,
+    on_dispatch: &mut dyn FnMut(),
+) -> Result<String, String> {
+    let connection = active_connection(serial)?;
+    if !connection.checked_delete_v1 {
+        return Err("Update the phone daemon to delete files safely.".into());
+    }
+    let load_dir = |dir_id: u32| {
+        with_catalog(serial, |catalog| catalog.checked_dir_batch(generation, revision, dir_id))
+    };
+    checked_delete::send_at(
+        connection.address,
+        &connection.token,
+        plan,
+        TCP_CONNECT_TIMEOUT,
+        TCP_READ_TIMEOUT,
+        &load_dir,
+        on_dispatch,
+    )
 }
 
 /// The most items one bulk delete accepts; the review dialog lists them all.
@@ -1059,11 +1092,38 @@ fn delete_in_order(
     node_ids: &[u32],
     before: &dyn Fn(usize) -> Result<(), String>,
 ) -> Result<serde_json::Value, DeleteFailure> {
-    delete_in_order_with(serial, generation, revision, node_ids, before, &|serial, path, on_dispatch| {
-        daemon_command_tracked(serial, &format!("DELETE {path}"), on_dispatch)
-    })
+    let (mut size, mut files, mut dirs) = (0_u64, 0_u64, 0_u64);
+    let mut last = serde_json::Value::Null;
+    for (done, (node_id, revision)) in node_ids.iter().zip(revision..).enumerate() {
+        let mut dispatched = false;
+        let step = (|| {
+            before(done)?;
+            let plan = with_catalog(serial, |catalog| catalog.prepare_delete(generation, revision, *node_id))?;
+            let response = send_checked_delete(serial, generation, revision, &plan, &mut || {
+                dispatched = true;
+            });
+            let raw = finish_delete(serial, &plan, response)?;
+            serde_json::from_str::<serde_json::Value>(&raw).map_err(|_| "Invalid deletion result".to_string())
+        })();
+        match step {
+            Ok(value) => {
+                let removed = &value["removed"];
+                size = size.saturating_add(removed["size"].as_u64().unwrap_or(0));
+                files = files.saturating_add(removed["files"].as_u64().unwrap_or(0));
+                dirs = dirs.saturating_add(removed["dirs"].as_u64().unwrap_or(0));
+                last = value;
+            }
+            Err(error) => {
+                last["removed"] = serde_json::json!({ "size": size, "files": files, "dirs": dirs });
+                return Err(DeleteFailure { done, dispatched, last, error });
+            }
+        }
+    }
+    last["removed"] = serde_json::json!({ "size": size, "files": files, "dirs": dirs });
+    Ok(last)
 }
 
+#[cfg(test)]
 fn delete_in_order_with(
     serial: &str,
     generation: &str,
@@ -1507,6 +1567,17 @@ async fn upload_into(
         },
         &recheck,
     );
+    // Even partial, cancelled, or failed uploads may have written into the
+    // folder; invalidate it and every ancestor until the next scan.
+    if !paths.is_empty() {
+        if let Ok(mut stores) = scan_stores() {
+            if let Some(catalog) = stores.get_mut(&binding.serial) {
+                if catalog.require_scope(&plan.generation, plan.revision).is_ok() {
+                    catalog.mark_upload_dirty(node_id);
+                }
+            }
+        }
+    }
     if cancelled.load(Ordering::SeqCst) && result.is_err() {
         Err(upload::CANCELLED.into())
     } else {
@@ -2027,6 +2098,14 @@ mod tests {
     }
 
     #[test]
+    fn checked_delete_capability_requires_explicit_advertisement() {
+        for (suffix, expected) in [("", None), (",\"checked_delete_v1\":false", Some(false)), (",\"checked_delete_v1\":true", Some(true))] {
+            let response = format!("{{\"status\":\"ok\",\"protocol_version\":6,\"scan_stream_version\":2,\"uid\":2000,\"read_only\":false{suffix}}}");
+            assert_eq!(require_handshake(&response, false).unwrap().checked_delete_v1, expected);
+        }
+    }
+
+    #[test]
     fn folder_upload_capability_requires_explicit_advertisement() {
         for (suffix, expected) in [("", None), (",\"upload_folders\":false", Some(false)), (",\"upload_folders\":true", Some(true))] {
             let response = format!("{{\"status\":\"ok\",\"protocol_version\":6,\"scan_stream_version\":2,\"uid\":2000,\"read_only\":false{suffix}}}");
@@ -2220,23 +2299,24 @@ mod tests {
                 out.extend_from_slice(body.as_bytes());
             };
             push(&mut bytes, "started", serde_json::json!({
-                "stream_version": 2, "root": "/sdcard", "read_only": false
+                "stream_version": 2, "root": "/sdcard", "identity": true, "read_only": false
             }));
             push(&mut bytes, "entries", serde_json::json!({
                 "entries": [
-                    {"id": 0, "parent": null, "name": "sdcard", "kind": "directory", "size": 0, "mtime": 1, "counted": true},
-                    {"id": 1, "parent": 0, "name": "a.jpg", "kind": "file", "size": 5, "mtime": 1, "counted": true},
-                    {"id": 2, "parent": 0, "name": "b.jpg", "kind": "file", "size": 7, "mtime": 1, "counted": true},
-                    {"id": 3, "parent": 0, "name": "c.jpg", "kind": "file", "size": 9, "mtime": 1, "counted": true}
+                    {"id": 0, "parent": null, "name": "sdcard", "kind": "directory", "size": 0, "mtime": 1, "mtime_nsec": 0, "dev": 1, "ino": 1, "counted": true},
+                    {"id": 1, "parent": 0, "name": "a.jpg", "kind": "file", "size": 5, "mtime": 1, "mtime_nsec": 0, "dev": 1, "ino": 2, "counted": true},
+                    {"id": 2, "parent": 0, "name": "b.jpg", "kind": "file", "size": 7, "mtime": 1, "mtime_nsec": 0, "dev": 1, "ino": 3, "counted": true},
+                    {"id": 3, "parent": 0, "name": "c.jpg", "kind": "file", "size": 9, "mtime": 1, "mtime_nsec": 0, "dev": 1, "ino": 4, "counted": true}
                 ]
             }));
             let wire_bytes = bytes.len();
             push(&mut bytes, "done", serde_json::json!({
                 "total_files": 3, "total_dirs": 1, "total_size": 21,
                 "errors": 0, "skipped": 0, "scan_time_ms": 1, "scan_threads": 1,
-                "serialize_ms": 0, "send_ms": 0, "bytes_sent": wire_bytes
+                "serialize_ms": 0, "send_ms": 0, "bytes_sent": wire_bytes,
+                "unreadable_directories": {"ids": [], "omitted": 0}
             }));
-            let response = scan_stream::read(&mut std::io::Cursor::new(bytes), false, |_| Ok(())).unwrap();
+            let response = scan_stream::read_checked(&mut std::io::Cursor::new(bytes), false, true, |_| Ok(())).unwrap();
             scan_store::Catalog::new(response, "gen-1".into()).for_device(serial.into())
         };
 
