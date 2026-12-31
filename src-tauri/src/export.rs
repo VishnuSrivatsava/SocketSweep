@@ -84,50 +84,103 @@ impl ActiveExport {
     }
 }
 
+#[cfg(windows)]
+type FileIdentity = (u32, u32, u32);
+#[cfg(unix)]
+type FileIdentity = (u64, u64);
+
+#[cfg(unix)]
+fn file_identity(file: &std::fs::File) -> Option<FileIdentity> {
+    use std::os::unix::fs::MetadataExt;
+    file.metadata().ok().map(|meta| (meta.dev(), meta.ino()))
+}
+
+#[cfg(windows)]
+fn file_identity(file: &std::fs::File) -> Option<FileIdentity> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+    };
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) };
+    (ok != 0).then_some((
+        info.dwVolumeSerialNumber,
+        info.nFileIndexHigh,
+        info.nFileIndexLow,
+    ))
+}
+
+#[cfg(unix)]
+fn path_identity(path: &Path) -> Option<FileIdentity> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::symlink_metadata(path)
+        .ok()
+        .map(|meta| (meta.dev(), meta.ino()))
+}
+
+#[cfg(windows)]
+fn path_identity(path: &Path) -> Option<FileIdentity> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    };
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)
+        .ok()?;
+    file_identity(&file)
+}
+
 /// Removes only the staging file created by this operation on every path out
 /// of the transfer, including panics. Construct only after `create_new`
-/// succeeds so a collision never deletes a pre-existing file. On Unix, removal
-/// also verifies `(dev, ino)` so a replacement at the same path survives.
+/// succeeds so a collision never deletes a pre-existing file. Removal verifies
+/// the file identity so a replacement at the same path survives, and a
+/// rename-based publish explicitly disarms the guard.
 struct PartFile {
     path: PathBuf,
-    #[cfg(unix)]
-    identity: Option<(u64, u64)>,
+    #[cfg(any(unix, windows))]
+    identity: Option<FileIdentity>,
+    armed: bool,
 }
 
 impl PartFile {
     fn new(path: PathBuf, file: &std::fs::File) -> Self {
-        #[cfg(unix)]
-        let identity = {
-            use std::os::unix::fs::MetadataExt;
-            file.metadata().ok().map(|meta| (meta.dev(), meta.ino()))
-        };
-        #[cfg(not(unix))]
+        #[cfg(any(unix, windows))]
+        let identity = file_identity(file);
+        #[cfg(not(any(unix, windows)))]
         let _ = file;
         Self {
             path,
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             identity,
+            armed: true,
         }
     }
 
     fn path(&self) -> &Path {
         &self.path
     }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
 }
 
 impl Drop for PartFile {
     fn drop(&mut self) {
-        #[cfg(unix)]
+        if !self.armed {
+            return;
+        }
+        #[cfg(any(unix, windows))]
         {
-            use std::os::unix::fs::MetadataExt;
-            match (self.identity, std::fs::symlink_metadata(&self.path)) {
-                (Some((dev, ino)), Ok(now)) if now.dev() == dev && now.ino() == ino => {
+            if let (Some(expected), Some(actual)) = (self.identity, path_identity(&self.path)) {
+                if actual == expected {
                     let _ = std::fs::remove_file(&self.path);
                 }
-                _ => {}
             }
         }
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         {
             let _ = std::fs::remove_file(&self.path);
         }
@@ -385,10 +438,17 @@ fn read_daemon_file(
     Ok(format!("{:x}", hasher.finalize()))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CommitOutcome {
+    Renamed,
+    #[cfg(unix)]
+    Copied,
+}
+
 /// Atomic no-clobber publish. The rename itself refuses an existing target —
 /// the check and the publish are one atomic operation, so a file that appears
 /// after the picker cannot be silently overwritten.
-pub(crate) fn commit_no_clobber(part: &Path, destination: &Path) -> Result<(), String> {
+pub(crate) fn commit_no_clobber(part: &Path, destination: &Path) -> Result<CommitOutcome, String> {
     #[cfg(unix)]
     {
         let from = std::ffi::CString::new(part.as_os_str().as_encoded_bytes())
@@ -415,7 +475,7 @@ pub(crate) fn commit_no_clobber(part: &Path, destination: &Path) -> Result<(), S
                 // refuse the no-replace flag (and hard links) but still honour
                 // exclusive creation.
                 Some(libc::ENOTSUP) | Some(libc::EOPNOTSUPP) | Some(libc::EINVAL) => {
-                    return copy_no_clobber(part, destination);
+                    return copy_no_clobber(part, destination).map(|()| CommitOutcome::Copied);
                 }
                 Some(libc::EEXIST) | Some(libc::ENOTEMPTY) => {
                     "A file appeared at the destination; your original file was not modified.".into()
@@ -429,7 +489,7 @@ pub(crate) fn commit_no_clobber(part: &Path, destination: &Path) -> Result<(), S
                 ),
             });
         }
-        Ok(())
+        Ok(CommitOutcome::Renamed)
     }
     #[cfg(windows)]
     {
@@ -459,7 +519,7 @@ pub(crate) fn commit_no_clobber(part: &Path, destination: &Path) -> Result<(), S
                 _ => format!("Cannot publish the export (Windows error {error})"),
             });
         }
-        Ok(())
+        Ok(CommitOutcome::Renamed)
     }
 }
 
@@ -591,7 +651,7 @@ pub(crate) fn save_file(
         })?;
     // Arm cleanup only after exclusive creation succeeds so a collision never
     // removes someone else's file.
-    let part = PartFile::new(part_path, &file);
+    let mut part = PartFile::new(part_path, &file);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -628,8 +688,13 @@ pub(crate) fn save_file(
 
     // Recheck (c): immediately before the commit point.
     recheck()?;
-    commit_no_clobber(part.path(), &destination)?;
-    drop(part); // published: the staging name no longer exists to remove
+    let outcome = commit_no_clobber(part.path(), &destination)?;
+    if outcome == CommitOutcome::Renamed {
+        part.disarm();
+    }
+    // Disarmed after rename; stays armed for copy-based publish so our staging
+    // file (verified by identity) is removed on drop.
+    drop(part);
 
     #[cfg(unix)]
     let durability = std::fs::File::open(directory)
@@ -875,7 +940,7 @@ mod tests {
 
         // The commit point: after removing the collision the same rename publishes.
         std::fs::remove_file(&destination).unwrap();
-        commit_no_clobber(&part, &destination).unwrap();
+        assert_eq!(commit_no_clobber(&part, &destination).unwrap(), CommitOutcome::Renamed);
         assert_eq!(std::fs::read(&destination).unwrap(), b"new bytes");
         assert!(!part.exists());
         std::fs::remove_dir_all(directory).unwrap();
@@ -1279,7 +1344,7 @@ mod tests {
         std::fs::remove_dir_all(directory).unwrap();
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn part_file_drop_preserves_replaced_staging_file() {
         let directory = temp_dir("part-replaced");
@@ -1296,6 +1361,23 @@ mod tests {
         std::fs::rename(&replacement, &part_path).unwrap();
         drop(guard);
         assert_eq!(std::fs::read(&part_path).unwrap(), b"foreign staging bytes");
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn part_file_disarm_leaves_existing_file_in_place() {
+        let directory = temp_dir("part-disarmed");
+        let part_path = directory.join(".socketsweep-export-disarmed.part");
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&part_path)
+            .unwrap();
+        let mut guard = PartFile::new(part_path.clone(), &file);
+        drop(file);
+        guard.disarm();
+        drop(guard);
+        assert!(part_path.exists());
         std::fs::remove_dir_all(directory).unwrap();
     }
 
