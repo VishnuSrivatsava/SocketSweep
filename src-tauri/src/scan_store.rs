@@ -1069,6 +1069,7 @@ impl Catalog {
             size: u64,
             copies: usize,
             reclaimable: u64,
+            all_cleanup: bool,
             files: Vec<Copy<'a>>,
         }
         #[derive(Serialize)]
@@ -1103,7 +1104,8 @@ impl Catalog {
         };
         page.changed = set.changed;
         page.unavailable = set.unavailable;
-        let mut live: Vec<(u64, Vec<u32>)> = set
+        let apk_cutoff = self.scanned_at.saturating_sub(cleanup::OLD_APK_DAYS * 86_400);
+        let mut live: Vec<(u64, Vec<u32>, bool)> = set
             .groups
             .iter()
             .filter_map(|ids| {
@@ -1112,19 +1114,22 @@ impl Catalog {
                     return None;
                 }
                 let nodes = &self.response.nodes;
-                // Oldest first: the likeliest original, which the app
-                // suggests keeping. Then shorter paths, then stable IDs.
-                ids.sort_by_cached_key(|&id| (nodes[id as usize].mtime, self.path(id).len(), id));
-                Some((nodes[ids[0] as usize].size, ids))
+                // Prefer copies outside Safe to clear rules; then oldest
+                // first, shorter paths, and stable IDs.
+                ids.sort_by_cached_key(|&id| {
+                    (self.is_cleanup_candidate(id, apk_cutoff), nodes[id as usize].mtime, self.path(id).len(), id)
+                });
+                let all_cleanup = self.is_cleanup_candidate(ids[0], apk_cutoff);
+                Some((nodes[ids[0] as usize].size, ids, all_cleanup))
             })
             .collect();
         let wasted = |size: u64, copies: usize| size.saturating_mul(copies as u64 - 1);
-        live.sort_unstable_by_key(|(size, ids)| (Reverse(wasted(*size, ids.len())), Reverse(*size), ids[0]));
+        live.sort_unstable_by_key(|(size, ids, _)| (Reverse(wasted(*size, ids.len())), Reverse(*size), ids[0]));
         page.group_count = live.len();
-        page.copy_count = live.iter().map(|(_, ids)| ids.len()).sum();
-        page.reclaimable = live.iter().fold(0_u64, |total, (size, ids)| total.saturating_add(wasted(*size, ids.len())));
+        page.copy_count = live.iter().map(|(_, ids, _)| ids.len()).sum();
+        page.reclaimable = live.iter().fold(0_u64, |total, (size, ids, _)| total.saturating_add(wasted(*size, ids.len())));
         let mut remaining = MAX_QUERY_BYTES - json(&page)?.len() - 1;
-        for (size, ids) in live.iter().skip(skip as usize) {
+        for (size, ids, all_cleanup) in live.iter().skip(skip as usize) {
             if page.groups.len() == MAX_DUPLICATE_GROUPS {
                 page.has_more = true;
                 break;
@@ -1133,6 +1138,7 @@ impl Catalog {
                 size: *size,
                 copies: ids.len(),
                 reclaimable: wasted(*size, ids.len()),
+                all_cleanup: *all_cleanup,
                 files: ids
                     .iter()
                     .take(MAX_DUPLICATE_COPIES_LISTED)
@@ -3124,6 +3130,42 @@ mod tests {
         let groups = page["groups"].as_array().unwrap();
         assert_eq!(names(&groups[0]), ["a1", "a3"]);
         assert!(groups.iter().all(|group| !names(group).contains(&"b-new".to_string())));
+    }
+
+    #[test]
+    fn duplicate_defaults_prefer_copies_outside_cleanup_candidates() {
+        let mut entries = vec![
+            timed(root(), 1),
+            timed(entry(1, Some(0), "DCIM", "directory", 0, true), 1),
+            timed(entry(2, Some(1), "photo.jpg", "file", 500, true), 200),
+            timed(entry(3, Some(0), "WhatsApp", "directory", 0, true), 1),
+            timed(entry(4, Some(3), "Media", "directory", 0, true), 1),
+            timed(entry(5, Some(4), "WhatsApp Images", "directory", 0, true), 1),
+            timed(entry(6, Some(5), "Sent", "directory", 0, true), 1),
+            timed(entry(7, Some(6), "sub", "directory", 0, true), 1),
+            // Older copy nested inside WhatsApp Sent.
+            timed(entry(8, Some(7), "shared.jpg", "file", 500, true), 50),
+            // Two copies that are both cleanup candidates.
+            timed(entry(9, Some(0), "Pictures", "directory", 0, true), 1),
+            timed(entry(10, Some(9), ".trashed-1900000000-a.jpg", "file", 300, true), 10),
+            timed(entry(11, Some(6), "sent-only.jpg", "file", 300, true), 20),
+        ];
+        sdcard(&mut entries);
+        let mut store = Catalog::new(rooted_fixture("/sdcard", &entries, false), "generation-a".into());
+        store.store_duplicates("generation-a", DuplicateSet {
+            groups: vec![vec![8, 2], vec![10, 11]],
+            changed: 0,
+            unavailable: 0,
+        }).unwrap();
+        let page = value(store.duplicates_json("generation-a", 0, 0));
+        let groups = page["groups"].as_array().unwrap();
+        // Group 0 (500 bytes): newer DCIM copy beats older WhatsApp Sent copy.
+        assert_eq!(groups[0]["all_cleanup"], false);
+        assert_eq!(groups[0]["files"][0]["path"], "/sdcard/DCIM/photo.jpg");
+        assert_eq!(groups[0]["files"][1]["path"], "/sdcard/WhatsApp/Media/WhatsApp Images/Sent/sub/shared.jpg");
+        // Group 1 (300 bytes): every copy is in Safe to clear.
+        assert_eq!(groups[1]["all_cleanup"], true);
+        assert_eq!(groups[1]["files"][0]["path"], "/sdcard/Pictures/.trashed-1900000000-a.jpg");
     }
 
     fn names(view: &Value) -> Vec<String> {

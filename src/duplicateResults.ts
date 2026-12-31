@@ -10,7 +10,9 @@ export interface DuplicateGroup {
   /** Every live copy, including any beyond those listed. */
   copies: number;
   reclaimable: number;
-  /** Oldest first; the first is the suggested copy to keep. */
+  /** True when every live copy (including unlisted ones) matches a Safe to clear rule. */
+  all_cleanup: boolean;
+  /** Copies outside Safe to clear rules first, then oldest, shorter path, stable ID. */
   files: Pick<NodeDetail, "node" | "path">[];
 }
 
@@ -49,6 +51,7 @@ export function parseDuplicatePage(raw: string, expected: Expected, skip: number
   for (const group of data.groups) {
     if (!isRecord(group) || !isCount(group.size) || group.size === 0 || !isCount(group.copies) || group.copies < 2
       || !isCount(group.reclaimable) || group.reclaimable !== group.size * (group.copies - 1)
+      || typeof group.all_cleanup !== "boolean"
       || !Array.isArray(group.files) || group.files.length < 2
       || group.files.length > Math.min(group.copies, MAX_DUPLICATE_COPIES_LISTED)
       || (group.files.length < group.copies && group.files.length !== MAX_DUPLICATE_COPIES_LISTED)) throw invalid();
@@ -62,7 +65,7 @@ export function parseDuplicatePage(raw: string, expected: Expected, skip: number
       seen.add(node.id);
       files.push(reference);
     }
-    groups.push({ size: group.size, copies: group.copies, reclaimable: group.reclaimable, files });
+    groups.push({ size: group.size, copies: group.copies, reclaimable: group.reclaimable, all_cleanup: group.all_cleanup, files });
   }
   if (groups.length > data.group_count - Math.min(skip, data.group_count)) throw invalid();
   return {
@@ -100,6 +103,7 @@ export function extraCopies(groups: DuplicateGroup[], chosen: ReadonlySet<string
     const key = groupKey(group);
     if (!chosen.has(key)) continue;
     const keep = keptCopy(group, kept);
+    if (keep === null) continue;
     for (const { node } of group.files) if (node.id !== keep) ids.push(node.id);
   }
   return ids;
@@ -108,8 +112,13 @@ export function extraCopies(groups: DuplicateGroup[], chosen: ReadonlySet<string
 /** Identifies a group by its listed copies; a change in them resets choices. */
 export const groupKey = (group: DuplicateGroup) => group.files.map(file => file.node.id).join(",");
 
-/** The kept copy: the user's pick if it is still listed, else the oldest. */
-export function keptCopy(group: DuplicateGroup, kept: ReadonlyMap<string, number>): number {
+/**
+ * The kept copy: the user's pick if it is still listed, else the first listed
+ * copy — or null when every copy is a Safe to clear candidate so the user must
+ * pick explicitly before deleting.
+ */
+export function keptCopy(group: DuplicateGroup, kept: ReadonlyMap<string, number>): number | null {
   const pick = kept.get(groupKey(group));
-  return pick !== undefined && group.files.some(file => file.node.id === pick) ? pick : group.files[0].node.id;
+  if (pick !== undefined && group.files.some(file => file.node.id === pick)) return pick;
+  return group.all_cleanup ? null : group.files[0].node.id;
 }

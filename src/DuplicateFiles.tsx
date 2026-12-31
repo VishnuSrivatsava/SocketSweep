@@ -94,11 +94,11 @@ export function DuplicateFiles({ scope, busy, check, onFind, onCancel, onZoom, o
     </section>;
   }
   const groups = data?.groups ?? [];
-  const pageKeys = groups.map(groupKey);
+  const selectableKeys = groups.filter(group => keptCopy(group, kept) !== null).map(groupKey);
   const toDelete = data ? extraCopies(groups, chosen, kept) : [];
-  const toFree = groups.filter(group => chosen.has(groupKey(group)))
+  const toFree = groups.filter(group => chosen.has(groupKey(group)) && keptCopy(group, kept) !== null)
     .reduce((total, group) => total + group.size * (group.files.length - 1), 0);
-  const allChosen = pageKeys.length > 0 && pageKeys.every(k => chosen.has(k));
+  const allChosen = selectableKeys.length > 0 && selectableKeys.every(k => chosen.has(k));
   const choose = (keys: string[], on: boolean) => setChosen(previous => {
     const next = new Set(previous);
     for (const k of keys) if (on) next.add(k); else next.delete(k);
@@ -154,7 +154,7 @@ export function DuplicateFiles({ scope, busy, check, onFind, onCancel, onZoom, o
         </div>}
       </div>
       {groups.length > 0 && <div className="flex flex-wrap items-center gap-3 pb-3 text-xs">
-        <button type="button" disabled={busy} onClick={() => choose(pageKeys, !allChosen)}
+        <button type="button" disabled={busy || selectableKeys.length === 0} onClick={() => choose(selectableKeys, !allChosen)}
           className="text-accent-400 hover:underline disabled:text-zinc-600">{allChosen ? "Deselect this page" : "Select this page"}</button>
         <span id="duplicates-selection" role="status" className={toDelete.length ? "text-accent-300" : "text-zinc-500"}>
           {toDelete.length ? `${count(toDelete.length)} extra ${toDelete.length === 1 ? "copy" : "copies"} selected · ${formatBytes(toFree)}`
@@ -171,14 +171,19 @@ export function DuplicateFiles({ scope, busy, check, onFind, onCancel, onZoom, o
           const name = group.files[0].node.name;
           return <li key={k} className="duplicate-group glass-card rounded-xl px-3 py-2">
             <div className="flex flex-wrap items-center gap-3 py-1">
-              <input type="checkbox" disabled={busy} checked={chosen.has(k)}
+              <input type="checkbox" disabled={busy || keep === null} checked={keep !== null && chosen.has(k)}
                 aria-label={`Remove the extra copies of ${name}`}
                 onChange={event => choose([k], event.currentTarget.checked)}
-                className="size-4 accent-accent-500 cursor-pointer" />
+                className="size-4 accent-accent-500 cursor-pointer disabled:cursor-not-allowed" />
               <span className="text-xs text-zinc-300">
                 {count(group.copies)} copies · {formatBytes(group.size)} each · <span className="text-accent-300">{formatBytes(group.reclaimable)} reclaimable</span>
               </span>
             </div>
+            {group.all_cleanup && <p role="note" className="text-xs text-amber-300 pb-1">
+              {keep === null
+                ? "Every copy is in a Safe to clear location. Choose which copy to keep before deleting."
+                : "Every copy is in a Safe to clear location. Safe to clear may remove your selected copy later."}
+            </p>}
             <fieldset>
               <legend className="sr-only">Copy of {name} to keep</legend>
               <ul className="divide-y divide-zinc-800/80">

@@ -34,9 +34,12 @@ to include them.
 
 ## Choosing what to delete
 
-Sets are ranked by the space their extra copies use. Within a set the oldest
-copy comes first and is the one kept by default; pick another with its
-**Keep** button. Tick the sets to clean up, then **Delete extra copies**: the
+Sets are ranked by the space their extra copies use. Within a set, copies
+outside **Safe to clear** locations come first; otherwise the oldest copy comes
+first (then shorter paths, then stable IDs) and is the one kept by default. Pick
+another with its **Keep** button. If every copy in a set matches a **Safe to
+clear** rule, SocketSweep warns and requires an explicit **Keep** choice before
+that set can be selected. Tick the sets to clean up, then **Delete extra copies**: the
 chosen copies go through the same reviewed delete as everything else
 (one dialog listing every path, at most 1,000 items, deleted by scan ID).
 Deleted copies leave their sets at once; a set left with one copy disappears.

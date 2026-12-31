@@ -13,7 +13,7 @@ const expected = { serial: "phone", generation: "scan-a", revision: 3, root_path
 const copy = (id, name, size, modified = 1_700_000_000) => ({ path: `/sdcard/${name}`, node: {
   id, parent_id: 0, name, type: "file", size, counted: true, child_count: 0, can_delete: true, modified,
 } });
-const group = (size, files, copies = files.length) => ({ size, copies, reclaimable: size * (copies - 1), files });
+const group = (size, files, copies = files.length, all_cleanup = false) => ({ size, copies, reclaimable: size * (copies - 1), all_cleanup, files });
 const report = () => ({
   generation: "scan-a", revision: 3, checked: true, skip: 0, has_more: false,
   group_count: 2, copy_count: 5, reclaimable: 2_000 + 2 * 300, changed: 1, unavailable: 0,
@@ -57,6 +57,8 @@ test("malformed groups, foreign scans and impossible copies are rejected", () =>
   const broken = [
     g => { g.groups[0].files[1].node.size = 1_999; },
     g => { g.groups[0].reclaimable = 1; },
+    g => { delete g.groups[0].all_cleanup; },
+    g => { g.groups[0].all_cleanup = "yes"; },
     g => { g.groups[0].copies = 1; g.groups[0].files.pop(); g.groups[0].reclaimable = 0; },
     g => { g.groups[1].files[0] = copy(4, "video.mp4", 300); },
     g => { g.groups[0].files[0].node.type = "directory"; },
@@ -95,4 +97,17 @@ test("the oldest copy is kept unless another is picked, and only chosen sets are
   assert.deepEqual(extraCopies(groups, new Set(), new Map()), []);
   assert.deepEqual(extraCopies(groups, new Set([groupKey(photos)]), new Map()), [3, 7]);
   assert.deepEqual(extraCopies(groups, new Set(groups.map(groupKey)), new Map([[groupKey(photos), 3], [groupKey(video), 9]])), [4, 2, 7]);
+});
+
+test("all-cleanup groups require an explicit Keep choice before deleting", () => {
+  const data = report();
+  data.groups[1].all_cleanup = true;
+  const { groups } = parse(data);
+  const cleanupGroup = groups[1];
+  const key = groupKey(cleanupGroup);
+  assert.equal(keptCopy(cleanupGroup, new Map()), null);
+  assert.equal(keptCopy(cleanupGroup, new Map([[key, 99]])), null, "an unlisted pick still requires an explicit choice");
+  assert.deepEqual(extraCopies(groups, new Set([key]), new Map()), []);
+  assert.equal(keptCopy(cleanupGroup, new Map([[key, 3]])), 3);
+  assert.deepEqual(extraCopies(groups, new Set([key]), new Map([[key, 3]])), [2, 7]);
 });
