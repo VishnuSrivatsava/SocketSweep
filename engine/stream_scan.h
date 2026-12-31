@@ -31,7 +31,11 @@ class Pool {
     void process(const Task& task, ScanStats& stats) {
         if (!output_.alive()) return;
         ++stats.dirs;
-        if (task.depth >= cfg::MAX_DEPTH) { ++stats.errors; return; }
+        if (task.depth >= cfg::MAX_DEPTH) {
+            ++stats.errors;
+            output_.unreadable_directory(task.id);
+            return;
+        }
         safe_delete::Fd opened = parallel_scan::open_directory(root_, task.node);
         if (opened.get() < 0) {
             ++stats.errors;
@@ -88,9 +92,16 @@ class Pool {
             if (stated) {
                 node.mtime = static_cast<int64_t>(info.st_mtime);
                 node.has_mtime = true;
+                const int64_t nsec = checked_delete::stat_mtime_nsec(info);
+                node.mtime_nsec = nsec;
+                node.has_mtime_nsec = nsec >= 0 && nsec <= 999999999;
+                node.dev = checked_delete::stat_dev_u64(info);
+                node.ino = checked_delete::stat_ino_u64(info);
+                node.has_identity = node.ino != 0;
             }
             if (!stated) {
                 ++stats.errors;
+                output_.unreadable_directory(task.id);
             } else if (S_ISLNK(info.st_mode)) {
                 continue;
             } else if (S_ISDIR(info.st_mode)) {
@@ -180,10 +191,10 @@ public:
     }
 };
 
-static void handle(int fd, std::string root, bool report_directory_errors) {
+static void handle(int fd, std::string root, bool report_directory_errors, bool report_identity = false) {
     g_scan_root.clear();
     g_send_ns = 0; g_send_bytes = 0;
-    ScanOutput output(fd, report_directory_errors);
+    ScanOutput output(fd, report_directory_errors, report_identity);
     while (root.size() > 1 && root.back() == '/') root.pop_back();
     if (root.empty() || root.front() != '/') { output.error("Scan root must be an absolute directory"); return; }
     if (g_read_only) {
@@ -206,7 +217,13 @@ static void handle(int fd, std::string root, bool report_directory_errors) {
         FileNode node;
         node.name = name; node.path = root; node.is_dir = true;
         node.device = pending.identity.st_dev; node.inode = pending.identity.st_ino;
+        node.dev = checked_delete::stat_dev_u64(pending.identity);
+        node.ino = checked_delete::stat_ino_u64(pending.identity);
+        node.has_identity = node.ino != 0;
         node.mtime = static_cast<int64_t>(pending.identity.st_mtime); node.has_mtime = true;
+        const int64_t root_nsec = checked_delete::stat_mtime_nsec(pending.identity);
+        node.mtime_nsec = root_nsec;
+        node.has_mtime_nsec = root_nsec >= 0 && root_nsec <= 999999999;
         uint64_t id = 0;
         if (!output.entry(node, 0, "directory", true, id)) return;
         Pool pool(pending, output, std::move(node));

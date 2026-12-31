@@ -407,6 +407,7 @@ mod tests {
                 read_only: false,
                 scan_directory_errors: false,
                 upload_folders: false,
+                checked_delete_v1: false,
                 hardware_serial: None,
             };
             let server = std::thread::spawn(move || {

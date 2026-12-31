@@ -30,3 +30,33 @@ Deletion is not transactional: concurrent filesystem changes or permission
 errors can stop it after some entries were removed. Rescan before retrying.
 An operation already in progress uses the opened directory identities; renaming
 a path cannot redirect it into a different directory through a new symlink.
+
+## Checked deletion (`checked_delete_v1`)
+
+With a daemon advertising `checked_delete_v1: true` (protocol 6, stream 2),
+SocketSweep scans via `SCAN_CHECKED` and deletes exclusively via
+`DELETE_CHECKED` — never falling back to legacy `DELETE`.
+
+- **Identity matching (`#351`):** `SCAN_CHECKED` sends scan-time `dev`, `ino`,
+  and nanosecond `mtime_nsec` (when available). Single-file deletion verifies
+  the live target is a regular file with matching `dev`, `ino`, `size`, `mtime`,
+  and `mtime_nsec` before unlinking (never recursing into a replacement folder).
+- **Two-pass directory verification (`#352`):** Directory deletion streams the
+  expected subtree in pre-order DFS from the desktop (zero retained manifest on
+  Android) in two passes: a read-only preflight that checks every entry before
+  any unlink, followed by a re-streamed serial post-order removal that re-checks
+  every directory and file before removing it. Uploads invalidate the target
+  folder and its ancestors until the next scan. Deleting a direct child marks
+  only its immediate parent mutated so deleting that parent afterward does not
+  fail on its own timestamp change while still verifying every remaining child.
+- **Incomplete subtrees (`#364`):** Depth-limited and unreadable directories
+  are reported in `unreadable_directories` (deduplicated) and propagate
+  incompleteness to their ancestors. Directories with unreadable/omitted errors,
+  `skipped` duplicate entries, `other`/uncounted entries, `escaped_path`
+  descendants, or missing identity metadata cannot be recursively deleted until
+  a complete scan succeeds.
+- **Compatibility and limits:** `SCAN_STREAM` and `SCAN_DETAIL` never emit
+  extended identity fields. Older daemons without `checked_delete_v1` remain
+  browseable with deletion disabled. Frames stay within 128 KiB, with bounded
+  per-directory (100,000 entries / 16 MiB), stack (32 MiB), and total
+  (2,000,000 entries) limits and per-step 120-second idle timeouts.

@@ -117,14 +117,21 @@ A daemon that advertises `scan_directory_errors: true` in `PING` accepts
 {"unreadable_directories":{"ids":[42,51],"omitted":0}}
 ```
 
-The daemon records directory-open or iteration failures. The sample holds at
-most eight distinct directory IDs. Additional failures increment `omitted`,
-which is zero until the sample is full. The order in which parallel workers
-encounter failures can change which directories appear. A directory that
-could only be read in part may contain some scanned entries. Empty folders,
-depth limits, failures to stat individual entries, exclusions, and duplicate
-inodes do not produce unreadable-directory diagnostics. Existing error and
-exclusion counters and scan totals keep their meanings.
+The daemon records directory-open, iteration, depth-limit, and entry-stat
+failures (deduplicated per directory ID; `skipped` duplicate names remain
+separate from `errors`). The sample holds at most eight distinct directory IDs.
+Additional failures increment `omitted`, which is zero until the sample is
+full. The order in which parallel workers encounter failures can change which
+directories appear. A directory that could only be read in part may contain some
+scanned entries. Empty folders, exclusions, and duplicate inodes do not produce
+unreadable-directory diagnostics. Existing error and exclusion counters and scan
+totals keep their meanings.
+
+A daemon that advertises `checked_delete_v1: true` in `PING` also accepts
+`SCAN_CHECKED <absolute root>`. It sets `"identity":true` in `started` and
+emits optional `dev`, `ino`, and `mtime_nsec` fields per entry alongside
+`unreadable_directories` in `done`. `SCAN_STREAM` and `SCAN_DETAIL` never emit
+those extended fields so older clients keep their strict schemas.
 
 The host validates the IDs against counted directories in the completed tree,
 checks the sample and omitted count against the aggregate error count, and
@@ -153,10 +160,11 @@ The host accepts at most 2,000,000 records, depth 64, and path length 16 KiB.
 A catalog estimate is capped at 256 MiB. Each record is charged the bytes the
 host retains for it: its node record, its slot and child-list header in the
 catalog's child index, a name allocation header, and its name length. That is
-124 bytes plus the name on 64-bit hosts. Complete paths are assembled on demand
-and never stored, so path length is not charged. With typical names, the
-2,000,000-record limit is reached first. Both limits report the file and
-folder counts indexed so far.
+148 bytes plus the name on 64-bit hosts (including the 24 bytes added for
+checked-delete identity and safety flags). Complete paths are assembled on
+demand and never stored, so path length is not charged. With typical names,
+around 1.8M entries fit before the 256 MiB estimate is reached. Both limits
+report the file and folder counts indexed so far.
 Each UI query is capped at 1 MiB. Integer values and
 computed totals must fit JavaScript's exact integer range. These are data
 budgets, not promises that total process RSS equals those limits.

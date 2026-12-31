@@ -306,11 +306,32 @@ struct View<'a> {
 }
 // Prepared only while the operation lock is held. No frontend path enters a
 // destructive command. Queries release their lock before any network I/O.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum CheckedTarget {
+    File {
+        size: u64,
+        mtime: i64,
+        mtime_nsec: Option<u32>,
+        dev: u64,
+        ino: u64,
+    },
+    Directory {
+        id: u32,
+        dev: u64,
+        ino: u64,
+        mtime: i64,
+        mtime_nsec: Option<u32>,
+        check_mtime: bool,
+        total_entries: u64,
+    },
+}
+
 pub struct DeletePlan {
     generation: String,
     revision: u32,
     node_id: u32,
     pub path: String,
+    pub(crate) target: CheckedTarget,
 }
 
 /// Prepared under the store lock like `DeletePlan`. Export never mutates the
@@ -371,6 +392,26 @@ fn json(value: &impl Serialize) -> Result<String, String> {
 }
 impl Catalog {
     pub fn new(mut response: Response, generation: String) -> Self {
+        if let Some(unreadable) = &response.unreadable_directories {
+            for &id in &unreadable.ids {
+                if let Some(node) = response.nodes.get_mut(id as usize) {
+                    node.incomplete = true;
+                }
+            }
+        }
+        for index in (1..response.nodes.len()).rev() {
+            let child = &response.nodes[index];
+            let blocks_parent = child.incomplete
+                || !child.counted
+                || child.kind == Kind::Other
+                || child.escaped_path
+                || !child.has_identity
+                || child.mtime == UNKNOWN_TIME;
+            if blocks_parent {
+                let parent = child.parent as usize;
+                response.nodes[parent].incomplete = true;
+            }
+        }
         let started = Instant::now();
         let children = ChildIndex::new(&response.nodes);
         response.sort_ms += started.elapsed().as_millis() as u64;
@@ -455,15 +496,71 @@ impl Catalog {
         }
         path
     }
-    fn can_delete(&self, id: u32) -> bool {
+    pub(crate) fn mark_upload_dirty(&mut self, id: u32) {
+        let mut current = id;
+        while current != NONE {
+            let Some(node) = self.response.nodes.get_mut(current as usize) else {
+                break;
+            };
+            node.dirty_after_upload = true;
+            current = node.parent;
+        }
+    }
+    fn delete_blocker(&self, id: u32) -> Option<&'static str> {
+        if id == 0 {
+            return Some("Cannot delete the scan root directory.");
+        }
+        if self.response.read_only {
+            return Some("Root scans are read-only; deletion is disabled.");
+        }
+        if !self.response.checked_delete {
+            return Some("Update the phone daemon to delete files safely.");
+        }
+        let node = &self.response.nodes[id as usize];
+        if node.escaped_path {
+            return Some("This entry's name is not valid text, so it cannot be deleted from the app.");
+        }
+        if !node.counted {
+            return Some("Special entries cannot be deleted from the app.");
+        }
+        if node.dirty_after_upload {
+            return Some("This folder changed after an upload; rescan before deleting it.");
+        }
+        let path = self.path(id);
         // Line protocol cannot represent CR/LF. Never replace or normalize
         // these bytes: show the entry, but require deletion outside this app.
-        let path = self.path(id);
-        id != 0
-            && !self.response.read_only
-            && !self.response.nodes[id as usize].escaped_path
-            && path.len() + "DELETE ".len() <= crate::MAX_COMMAND_BYTES
-            && !path.contains(['\r', '\n', '\0'])
+        if path.len() + "DELETE_CHECKED ".len() > crate::MAX_COMMAND_BYTES
+            || path.contains(['\r', '\n', '\0'])
+        {
+            return Some("This scan entry cannot be deleted from the app.");
+        }
+        match node.kind {
+            Kind::File => {
+                if !node.has_identity || node.mtime == UNKNOWN_TIME {
+                    return Some("File identity is unavailable from the scan; rescan before deleting.");
+                }
+                None
+            }
+            Kind::Directory => {
+                if !node.has_identity || (!node.mutated && node.mtime == UNKNOWN_TIME) {
+                    return Some("Folder identity is unavailable from the scan; rescan before deleting.");
+                }
+                if node.incomplete {
+                    return Some("This folder was not completely scanned or contains entries that cannot be verified; rescan before deleting.");
+                }
+                if self.response.unreadable_directories.as_ref().is_none_or(|u| u.omitted > 0) {
+                    return Some("Some folders could not be read during the scan, so folder deletion is disabled until a complete scan succeeds.");
+                }
+                if self.response.skipped > 0 {
+                    return Some("Some duplicate directory entries were skipped during the scan, so folder deletion is disabled.");
+                }
+                None
+            }
+            Kind::Other => Some("Special entries cannot be deleted from the app."),
+        }
+    }
+    fn can_delete(&self, id: u32) -> bool {
+        self.delete_blocker(id).is_none()
     }
     /// The phone path of folder `id` when uploads may land in it: a folder in
     /// shared storage, outside the `Android` folder that holds app data, in a
@@ -1185,22 +1282,87 @@ impl Catalog {
         id: u32,
     ) -> Result<DeletePlan, String> {
         self.scope(generation, revision)?;
-        self.node(id)?;
-        if id == 0 {
-            return Err("Cannot delete the scan root directory.".into());
-        }
-        if !self.can_delete(id) {
-            return Err("This scan entry cannot be deleted from the app.".into());
+        let node = self.node(id)?;
+        if let Some(reason) = self.delete_blocker(id) {
+            return Err(reason.into());
         }
         self.revision
             .checked_add(1)
             .ok_or("Scan revision limit reached; rescan first.")?;
+        let mtime_nsec = u32::try_from(node.mtime_nsec).ok();
+        let target = match node.kind {
+            Kind::File => CheckedTarget::File {
+                size: node.size,
+                mtime: node.mtime,
+                mtime_nsec,
+                dev: node.dev,
+                ino: node.ino,
+            },
+            Kind::Directory => CheckedTarget::Directory {
+                id,
+                dev: node.dev,
+                ino: node.ino,
+                mtime: node.mtime,
+                mtime_nsec,
+                check_mtime: !node.mutated,
+                total_entries: u64::from(node.files) + u64::from(node.directories).saturating_sub(1),
+            },
+            Kind::Other => return Err("Special entries cannot be deleted from the app.".into()),
+        };
         Ok(DeletePlan {
             generation: generation.into(),
             revision,
             node_id: id,
             path: self.path(id),
+            target,
         })
+    }
+    /// Serializes one directory's direct children for `DELETE_CHECKED`.
+    pub(crate) fn checked_dir_batch(
+        &self,
+        generation: &str,
+        revision: u32,
+        dir_id: u32,
+    ) -> Result<(Vec<String>, Vec<u32>), String> {
+        self.scope(generation, revision)?;
+        let dir = self.node(dir_id)?;
+        if dir.kind != Kind::Directory || dir.incomplete || dir.dirty_after_upload {
+            return Err("Folder cannot be verified for checked deletion.".into());
+        }
+        let mut lines = Vec::new();
+        let mut subdirs = Vec::new();
+        for &child_id in self.children.get(dir_id) {
+            let child = &self.response.nodes[child_id as usize];
+            if child.deleted {
+                continue;
+            }
+            if !child.counted || child.escaped_path || !child.has_identity || child.mtime == UNKNOWN_TIME {
+                return Err("Folder contains entries that cannot be verified for deletion.".into());
+            }
+            let nsec = u32::try_from(child.mtime_nsec)
+                .map_or_else(|_| "-".to_string(), |v| v.to_string());
+            let name_hex = crate::checked_delete::hex_encode(child.name.as_bytes());
+            match child.kind {
+                Kind::File => {
+                    lines.push(format!(
+                        "f {} {} {} {} {} {}\n",
+                        child.size, child.mtime, nsec, child.dev, child.ino, name_hex
+                    ));
+                }
+                Kind::Directory => {
+                    let check_mtime = u8::from(!child.mutated);
+                    lines.push(format!(
+                        "d {} {} {} {} {} {}\n",
+                        child.mtime, nsec, check_mtime, child.dev, child.ino, name_hex
+                    ));
+                    subdirs.push(child_id);
+                }
+                Kind::Other => {
+                    return Err("Folder contains special entries that cannot be verified for deletion.".into());
+                }
+            }
+        }
+        Ok((lines, subdirs))
     }
     /// Checks a whole bulk-delete selection before anything is deleted: every
     /// entry must be deletable on its own, listed once, and not inside another
@@ -1269,6 +1431,10 @@ impl Catalog {
             return Err("Scan deletion index is inconsistent".into());
         }
         self.response.nodes[plan.node_id as usize].deleted = true;
+        // Deleting a child updates its immediate parent's directory timestamps.
+        if parent != NONE {
+            self.response.nodes[parent as usize].mutated = true;
+        }
         let removed_newest = self.response.nodes[plan.node_id as usize].newest;
         let mut ancestor = parent;
         while ancestor != NONE {
@@ -1404,25 +1570,45 @@ mod tests {
     }
     /// A scan of `root`, whose entry 0 must be named after its last component.
     fn rooted_fixture(root: &str, entries: &[Value], read_only: bool) -> Response {
+        let enriched: Vec<Value> = entries
+            .iter()
+            .map(|item| {
+                let mut e = item.clone();
+                let obj = e.as_object_mut().unwrap();
+                let id = obj["id"].as_u64().unwrap();
+                match obj.get("mtime") {
+                    Some(Value::Null) => { obj.remove("mtime"); }
+                    None => { obj.insert("mtime".into(), json!(1)); }
+                    Some(_) => {}
+                }
+                obj.entry("mtime_nsec").or_insert_with(|| json!(0));
+                if obj["kind"] != "other" {
+                    obj.entry("dev").or_insert_with(|| json!(1));
+                    obj.entry("ino").or_insert_with(|| json!(id + 1));
+                }
+                e
+            })
+            .collect();
         let mut bytes = frame(
             "started",
-            json!({"stream_version":2,"root":root,"read_only":read_only}),
+            json!({"stream_version":2,"root":root,"identity":true,"read_only":read_only}),
         );
-        for batch in entries.chunks(128) {
+        for batch in enriched.chunks(128) {
             bytes.extend(frame("entries", json!({"entries":batch})));
         }
-        let files = entries
+        let files = enriched
             .iter()
             .filter(|e| e["kind"] == "file" && e["counted"] == true)
             .count();
-        let dirs = entries
+        let dirs = enriched
             .iter()
             .filter(|e| e["kind"] == "directory" && e["counted"] == true)
             .count();
-        let size: u64 = entries.iter().map(|e| e["size"].as_u64().unwrap()).sum();
+        let size: u64 = enriched.iter().map(|e| e["size"].as_u64().unwrap()).sum();
         bytes.extend(frame("done", json!({"total_files":files,"total_dirs":dirs,"total_size":size,
-            "errors":0,"skipped":0,"scan_time_ms":1,"scan_threads":1,"serialize_ms":0,"send_ms":0,"bytes_sent":bytes.len()})));
-        scan_stream::read(&mut Reader::new(bytes), read_only, |_| Ok(())).unwrap()
+            "errors":0,"skipped":0,"scan_time_ms":1,"scan_threads":1,"serialize_ms":0,"send_ms":0,"bytes_sent":bytes.len(),
+            "unreadable_directories":{"ids":[],"omitted":0}})));
+        scan_stream::read_checked(&mut Reader::new(bytes), read_only, true, |_| Ok(())).unwrap()
     }
     fn root() -> Value {
         entry(0, None, "fixture", "directory", 0, true)
@@ -2249,10 +2435,10 @@ mod tests {
         crate::finish_delete("phone-b", &plan, Ok(r#"{"status":"ok","message":"deleted"}"#.into())).unwrap();
         assert!(crate::get_scan_view("phone-b".into(), "generation".into(), 1, 0, None, None).is_ok());
     }
-    /// A daemon that answers each DELETE with the next reply and records the
-    /// paths it was asked to delete.
+    /// A daemon that answers each DELETE_CHECKED with the next reply and
+    /// records the paths it was asked to delete.
     fn delete_daemon(replies: Vec<&'static str>) -> (std::net::SocketAddr, std::sync::mpsc::Receiver<String>) {
-        use std::io::{BufRead, BufReader, Write};
+        use std::io::{BufRead, BufReader, Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let (paths, received) = std::sync::mpsc::channel();
@@ -2263,12 +2449,105 @@ mod tests {
                 let (mut auth, mut command) = (String::new(), String::new());
                 reader.read_line(&mut auth).unwrap();
                 reader.read_line(&mut command).unwrap();
-                let _ = paths.send(command.trim_end().trim_start_matches("DELETE ").to_string());
+                let mut header = [0u8; 4];
+                reader.read_exact(&mut header).unwrap();
+                let mut spec = vec![0u8; u32::from_be_bytes(header) as usize];
+                reader.read_exact(&mut spec).unwrap();
+                let _ = paths.send(command.trim_end().trim_start_matches("DELETE_CHECKED ").to_string());
                 let mut socket = socket;
                 socket.write_all(reply.as_bytes()).unwrap();
             }
         });
         (address, received)
+    }
+
+    #[test]
+    fn incomplete_upload_dirty_and_legacy_scans_block_checked_deletes() {
+        let entries = vec![
+            root(),
+            entry(1, Some(0), "incomplete", "directory", 0, true),
+            entry(2, Some(1), "child", "directory", 0, true),
+            entry(3, Some(0), "clean-empty", "directory", 0, true),
+            entry(4, Some(0), "sibling-file", "file", 10, true),
+            entry(5, Some(0), "special-dir", "directory", 0, true),
+            entry(6, Some(5), "fifo", "other", 0, false),
+            entry(7, Some(0), "upload-parent", "directory", 0, true),
+            entry(8, Some(7), "upload-target", "directory", 0, true),
+            entry(9, Some(0), "extra-dir", "directory", 0, true),
+        ];
+        // Build with node 2 marked unreadable (#364) and verify ancestor propagation.
+        let make = |unreadable: Value, skipped: u64, identity: bool| {
+            let enriched: Vec<Value> = entries.iter().map(|item| {
+                let mut e = item.clone();
+                let obj = e.as_object_mut().unwrap();
+                let id = obj["id"].as_u64().unwrap();
+                obj.entry("mtime").or_insert_with(|| json!(100));
+                if identity && obj["kind"] != "other" {
+                    obj.entry("mtime_nsec").or_insert_with(|| json!(42));
+                    obj.entry("dev").or_insert_with(|| json!(1));
+                    obj.entry("ino").or_insert_with(|| json!(id + 1));
+                }
+                e
+            }).collect();
+            let mut bytes = frame("started", json!({"stream_version":2,"root":"/fixture","identity":identity,"read_only":false}));
+            bytes.extend(frame("entries", json!({"entries":enriched})));
+            let done = if identity {
+                json!({"total_files":1,"total_dirs":8,"total_size":10,"errors":unreadable["ids"].as_array().unwrap().len() as u64 + unreadable["omitted"].as_u64().unwrap(),
+                    "skipped":skipped,"scan_time_ms":1,"scan_threads":1,"serialize_ms":0,"send_ms":0,"bytes_sent":bytes.len(),"unreadable_directories":unreadable})
+            } else {
+                json!({"total_files":1,"total_dirs":8,"total_size":10,"errors":0,
+                    "skipped":skipped,"scan_time_ms":1,"scan_threads":1,"serialize_ms":0,"send_ms":0,"bytes_sent":bytes.len()})
+            };
+            bytes.extend(frame("done", done));
+            Catalog::new(scan_stream::read_checked(&mut Reader::new(bytes), false, identity, |_| Ok(())).unwrap(), "g".into())
+        };
+
+        // Incomplete node + ancestor are blocked; empty folder & sibling file remain allowed.
+        let mut catalog = make(json!({"ids":[2],"omitted":0}), 0, true);
+        assert!(catalog.prepare_delete("g", 0, 2).is_err());
+        assert!(catalog.prepare_delete("g", 0, 1).is_err());
+        assert!(catalog.prepare_delete("g", 0, 3).is_ok());
+        assert!(catalog.prepare_delete("g", 0, 4).is_ok());
+        assert!(catalog.prepare_delete("g", 0, 5).is_err(), "directory with Kind::Other blocked");
+
+        // Upload invalidates target folder and its ancestors, not unrelated siblings.
+        catalog.mark_upload_dirty(8);
+        assert!(catalog.prepare_delete("g", 0, 8).is_err());
+        assert!(catalog.prepare_delete("g", 0, 7).is_err());
+        assert!(catalog.prepare_delete("g", 0, 3).is_ok());
+
+        // omitted > 0 or skipped > 0 blocks all directory deletes while keeping file delete valid.
+        let omitted = make(json!({"ids":[1,2,3,5,7,8,9,0],"omitted":1}), 0, true);
+        assert!(omitted.prepare_delete("g", 0, 3).is_err());
+        let skipped = make(json!({"ids":[],"omitted":0}), 1, true);
+        assert!(skipped.prepare_delete("g", 0, 3).is_err());
+        assert!(skipped.prepare_delete("g", 0, 4).is_ok());
+
+        // Non-checked legacy scan disables all deletes without falling back to DELETE.
+        let legacy = make(json!({"ids":[],"omitted":0}), 0, false);
+        assert!(legacy.prepare_delete("g", 0, 4).is_err());
+        assert!(legacy.prepare_delete("g", 0, 3).is_err());
+    }
+
+    #[test]
+    fn deleting_a_child_marks_only_its_parent_mutated_for_mtime_checks() {
+        let entries = vec![
+            root(),
+            entry(1, Some(0), "folder-a", "directory", 0, true),
+            entry(2, Some(1), "child.txt", "file", 5, true),
+            entry(3, Some(0), "folder-b", "directory", 0, true),
+        ];
+        let mut catalog = Catalog::new(fixture(&entries, false), "g".into());
+        let child = catalog.prepare_delete("g", 0, 2).unwrap();
+        catalog.commit_delete(&child, "Deleted 1 items").unwrap();
+        match catalog.prepare_delete("g", 1, 1).unwrap().target {
+            CheckedTarget::Directory { check_mtime, .. } => assert!(!check_mtime),
+            CheckedTarget::File { .. } => panic!("expected directory"),
+        }
+        match catalog.prepare_delete("g", 1, 3).unwrap().target {
+            CheckedTarget::Directory { check_mtime, .. } => assert!(check_mtime),
+            CheckedTarget::File { .. } => panic!("expected directory"),
+        }
     }
 
     #[test]
@@ -2965,7 +3244,11 @@ mod tests {
             timed(entry(2, Some(1), "a.txt", "file", 5, true), 10),
             timed(entry(3, Some(1), "b.txt", "file", 1, true), 900),
             timed(entry(4, Some(0), "new.txt", "file", 3, true), 500),
-            entry(5, Some(0), "unknown.bin", "file", 2, true),
+            {
+                let mut u = entry(5, Some(0), "unknown.bin", "file", 2, true);
+                u["mtime"] = Value::Null;
+                u
+            },
             // Beyond what a JavaScript date can hold: kept as unknown.
             timed(entry(6, Some(0), "far.bin", "file", 4, true), 9_000_000_000_000),
             timed(entry(7, Some(0), "empty", "directory", 0, true), 70),
@@ -3041,7 +3324,11 @@ mod tests {
             timed(entry(4, Some(0), "unique.bin", "file", 501, true), 30),
             timed(entry(5, Some(0), "empty-1", "file", 0, true), 40),
             timed(entry(6, Some(0), "empty-2", "file", 0, true), 40),
-            entry(7, Some(0), "no-time.jpg", "file", 500, true),
+            {
+                let mut u = entry(7, Some(0), "no-time.jpg", "file", 500, true);
+                u["mtime"] = Value::Null;
+                u
+            },
             timed(entry(8, Some(0), "big-1", "file", 9_000, true), 50),
             timed(entry(9, Some(1), "big-2", "file", 9_000, true), 60),
             timed(entry(10, Some(1), "big-3", "file", 9_000, true), 70),
@@ -3184,7 +3471,11 @@ mod tests {
             timed(entry(4, Some(3), "recent.jpg", "file", 30, true), now - DAY),
             timed(entry(5, Some(3), "ancient.jpg", "file", 5, true), now - 800 * DAY),
             timed(entry(6, Some(0), "delta.bin", "file", 20, true), now - 400 * DAY),
-            entry(7, Some(0), "mystery", "file", 1, true),
+            {
+                let mut u = entry(7, Some(0), "mystery", "file", 1, true);
+                u["mtime"] = Value::Null;
+                u
+            },
         ];
         let mut store = Catalog::new(fixture(&entries, false), "generation-a".into());
         store.scanned_at = now;

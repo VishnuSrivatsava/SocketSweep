@@ -38,6 +38,8 @@ enum Frame {
         stream_version: u32,
         root: String,
         read_only: bool,
+        #[serde(default)]
+        identity: bool,
     },
     Entries {
         entries: Vec<Entry>,
@@ -94,6 +96,14 @@ struct Entry {
     /// Seconds since the epoch; absent when the phone could not stat it.
     #[serde(default)]
     mtime: Option<i64>,
+    /// Nanoseconds portion of `mtime`, sent only by `SCAN_CHECKED`.
+    #[serde(default)]
+    mtime_nsec: Option<i64>,
+    /// Device and inode identity, sent only by `SCAN_CHECKED`.
+    #[serde(default)]
+    dev: Option<u64>,
+    #[serde(default)]
+    ino: Option<u64>,
 }
 #[derive(Deserialize, PartialEq, Copy, Clone)]
 #[serde(rename_all = "snake_case")]
@@ -125,6 +135,19 @@ pub(crate) struct Node {
     /// The newest modification time of the entry and everything beneath it,
     /// or `UNKNOWN_TIME` when none is known.
     pub newest: i64,
+    /// Scan-time device and inode identity (`checked_delete_v1` scans only).
+    pub dev: u64,
+    pub ino: u64,
+    /// Nanoseconds part of `mtime` (`0..=999_999_999`), or `-1` when unknown.
+    pub mtime_nsec: i32,
+    pub has_identity: bool,
+    /// True if this node or a descendant cannot be deleted recursively via
+    /// `DELETE_CHECKED` (unreadable, depth-limited, uncounted, escaped, etc.).
+    pub incomplete: bool,
+    /// True once SocketSweep uploaded into this folder or a descendant.
+    pub dirty_after_upload: bool,
+    /// True once SocketSweep deleted a direct child of this folder.
+    pub mutated: bool,
 }
 
 /// Marks a modification time the phone did not report.
@@ -226,6 +249,8 @@ pub struct Response {
     pub(crate) unreadable_directories: Option<UnreadableDirectories>,
     pub(crate) skipped: u64,
     pub(crate) read_only: bool,
+    #[serde(skip)]
+    pub(crate) checked_delete: bool,
     scan_time_ms: u64,
     scan_threads: u32,
     streamed: bool,
@@ -391,7 +416,16 @@ pub fn read(
     expected_read_only: bool,
     progress: impl FnMut(&Progress) -> Result<(), String>,
 ) -> Result<Response, String> {
-    read_with_tree_budget(reader, expected_read_only, MAX_TREE_BYTES, progress)
+    read_with_tree_budget(reader, expected_read_only, false, MAX_TREE_BYTES, progress)
+}
+
+pub fn read_checked(
+    reader: &mut impl StreamReader,
+    expected_read_only: bool,
+    expect_identity: bool,
+    progress: impl FnMut(&Progress) -> Result<(), String>,
+) -> Result<Response, String> {
+    read_with_tree_budget(reader, expected_read_only, expect_identity, MAX_TREE_BYTES, progress)
 }
 
 fn limit_reached(observed: &Progress) -> String {
@@ -404,11 +438,12 @@ fn limit_reached(observed: &Progress) -> String {
 fn read_with_tree_budget(
     reader: &mut impl StreamReader,
     expected_read_only: bool,
+    expect_identity: bool,
     max_tree_bytes: usize,
     mut progress: impl FnMut(&Progress) -> Result<(), String>,
 ) -> Result<Response, String> {
     let (first, mut bytes_received, repaired) = frame(reader)?;
-    let root = match first {
+    let (root, identity) = match first {
         Frame::Error { message } if repaired => return Err(escape_marked(&message).0),
         Frame::Error { message } => return Err(message),
         _ if repaired => return Err("Invalid scan root".into()),
@@ -416,7 +451,8 @@ fn read_with_tree_budget(
             stream_version: 2,
             root,
             read_only,
-        } if read_only == expected_read_only => root,
+            identity,
+        } if read_only == expected_read_only && identity == expect_identity => (root, identity),
         _ => return Err("Invalid scan start or access-mode negotiation".into()),
     };
     if !root.starts_with('/')
@@ -529,6 +565,24 @@ fn read_with_tree_budget(
                     }
                     // Both fit: path_bytes <= 16 KiB and depth <= 64 were checked above.
                     limits.push((path_bytes as u32) << 8 | depth as u32);
+                    if !identity
+                        && (entry.dev.is_some() || entry.ino.is_some() || entry.mtime_nsec.is_some())
+                    {
+                        return Err("Unexpected identity metadata in non-checked scan stream".into());
+                    }
+                    let (dev, ino, has_identity) = match (entry.dev, entry.ino) {
+                        (Some(dev), Some(ino)) if identity && ino != 0 => (dev, ino, true),
+                        _ => (0, 0, false),
+                    };
+                    let mtime = known_time(entry.mtime);
+                    let mtime_nsec = if mtime != UNKNOWN_TIME {
+                        entry
+                            .mtime_nsec
+                            .filter(|n| (0..=999_999_999).contains(n))
+                            .map_or(-1, |n| n as i32)
+                    } else {
+                        -1
+                    };
                     nodes.push(Node {
                         name: entry.name.into(),
                         size: entry.size,
@@ -541,8 +595,15 @@ fn read_with_tree_budget(
                         directories: u32::from(entry.counted && entry.kind == Kind::Directory),
                         deleted: false,
                         escaped_path,
-                        mtime: known_time(entry.mtime),
-                        newest: known_time(entry.mtime),
+                        mtime,
+                        newest: mtime,
+                        dev,
+                        ino,
+                        mtime_nsec,
+                        has_identity,
+                        incomplete: false,
+                        dirty_after_upload: false,
+                        mutated: false,
                     });
                 }
                 if (!first_results_sent && nodes.len() > 1)
@@ -672,6 +733,7 @@ fn read_with_tree_budget(
                     unreadable_directories,
                     skipped,
                     read_only: expected_read_only,
+                    checked_delete: identity,
                     scan_time_ms,
                     scan_threads,
                     streamed: true,
@@ -742,21 +804,25 @@ mod tests {
     /// A /sdcard scan whose folder `bad@dir` holds a 5-byte file, next to a
     /// valid 2-byte file in the same frame.
     fn non_utf8_stream(raw: &[u8]) -> Vec<u8> {
-        let mut bytes = encode(&json!({"type":"started","stream_version":2,"root":"/sdcard","read_only":false}));
+        let mut bytes = encode(&json!({"type":"started","stream_version":2,"root":"/sdcard","identity":true,"read_only":false}));
         bytes.extend(raw_frame(concat!(
             r#"{"type":"entries","data":{"entries":["#,
-            r#"{"id":0,"parent":null,"name":"sdcard","kind":"directory","size":0,"mtime":1,"counted":true},"#,
-            r#"{"id":1,"parent":0,"name":"bad@dir","kind":"directory","size":0,"mtime":1,"counted":true},"#,
-            r#"{"id":2,"parent":1,"name":"inside","kind":"file","size":5,"mtime":1,"counted":true},"#,
-            r#"{"id":3,"parent":0,"name":"café é","kind":"file","size":5,"mtime":1,"counted":true}]}}"#,
+            r#"{"id":0,"parent":null,"name":"sdcard","kind":"directory","size":0,"mtime":1,"mtime_nsec":0,"dev":1,"ino":1,"counted":true},"#,
+            r#"{"id":1,"parent":0,"name":"bad@dir","kind":"directory","size":0,"mtime":1,"mtime_nsec":0,"dev":1,"ino":2,"counted":true},"#,
+            r#"{"id":2,"parent":1,"name":"inside","kind":"file","size":5,"mtime":1,"mtime_nsec":0,"dev":1,"ino":3,"counted":true},"#,
+            r#"{"id":3,"parent":0,"name":"café é","kind":"file","size":5,"mtime":1,"mtime_nsec":0,"dev":1,"ino":4,"counted":true}]}}"#,
         ), raw));
         bytes.extend(encode(&json!({"type":"done","total_files":2,"total_dirs":2,"total_size":10,
-            "errors":0,"skipped":0,"scan_time_ms":1,"scan_threads":4,"serialize_ms":0,"send_ms":0,"bytes_sent":bytes.len()})));
+            "errors":0,"skipped":0,"scan_time_ms":1,"scan_threads":4,"serialize_ms":0,"send_ms":0,"bytes_sent":bytes.len(),
+            "unreadable_directories":{"ids":[],"omitted":0}})));
         bytes
+    }
+    fn parse_checked(bytes: Vec<u8>) -> Result<Response, String> {
+        read_checked(&mut Cursor::new(bytes), false, true, |_| Ok(()))
     }
     #[test]
     fn names_that_are_not_utf8_are_escaped_counted_and_never_acted_on() {
-        let result = parse(non_utf8_stream(&[0xFF, 0xC3])).unwrap();
+        let result = parse_checked(non_utf8_stream(&[0xFF, 0xC3])).unwrap();
         assert_eq!(result.total_size, 10);
         let names: Vec<_> = result.nodes.iter().map(|node| node.name.as_ref()).collect();
         assert_eq!(names, ["sdcard", r"bad\xFF\xC3dir", "inside", "café é"]);
@@ -781,26 +847,55 @@ mod tests {
     #[test]
     fn non_utf8_name_limits_use_the_phone_byte_length() {
         // `bad` + 249 bytes + `dir` is 255 bytes on the phone, though longer when escaped.
-        assert!(parse(non_utf8_stream(&[0xFF; 249])).is_ok());
-        assert!(parse(non_utf8_stream(&[0xFF; 250])).is_err());
+        assert!(parse_checked(non_utf8_stream(&[0xFF; 249])).is_ok());
+        assert!(parse_checked(non_utf8_stream(&[0xFF; 250])).is_err());
         // A root or completion frame that is not UTF-8 is still refused.
         let bad_root = raw_frame(r#"{"type":"started","data":{"stream_version":2,"root":"/sd@","read_only":false}}"#, &[0xFF]);
         assert!(parse(bad_root).is_err());
         let mut bytes = non_utf8_stream(&[0xFF]);
         let error = raw_frame(r#"{"type":"error","data":{"message":"cannot open bad@name"}}"#, &[0xFE]);
-        let start_length = encode(&json!({"type":"started","stream_version":2,"root":"/sdcard","read_only":false})).len();
+        let start_length = encode(&json!({"type":"started","stream_version":2,"root":"/sdcard","identity":true,"read_only":false})).len();
         bytes.truncate(start_length);
         bytes.extend(error);
-        assert_eq!(parse(bytes).err().unwrap(), r"cannot open bad\xFEname");
+        assert_eq!(parse_checked(bytes).err().unwrap(), r"cannot open bad\xFEname");
         // A marker character in a frame that needed no repair is an ordinary name.
         let plain = non_utf8_stream("\u{10FFFF}".as_bytes());
-        assert_eq!(parse(plain).unwrap().nodes[1].name.as_ref(), "bad\u{10FFFF}dir");
+        assert_eq!(parse_checked(plain).unwrap().nodes[1].name.as_ref(), "bad\u{10FFFF}dir");
     }
     #[test]
     #[cfg(target_pointer_width = "64")]
-    fn adding_modification_times_kept_each_retained_entry_at_64_bytes() {
-        // Scan capacity is charged per entry (#218); times must not lower it.
-        assert_eq!(std::mem::size_of::<Node>(), 64);
+    fn node_size_stays_compact_with_identity_and_checked_delete_flags() {
+        // dev (8) + ino (8) + mtime_nsec (4) + 4 packed bools (4) adds 24 bytes
+        // over the 64-byte base node, charged inside ENTRY_BYTES against 256 MiB.
+        assert_eq!(std::mem::size_of::<Node>(), 88);
+    }
+    #[test]
+    fn identity_metadata_requires_explicit_negotiation() {
+        // A non-checked stream carrying dev/ino/mtime_nsec must be rejected.
+        let mut bad_file = file();
+        bad_file["dev"] = json!(1);
+        bad_file["ino"] = json!(2);
+        assert!(parse(stream(vec![root(), bad_file], json!({}))).is_err());
+
+        // Mismatched `started.identity` is rejected in both directions.
+        let checked_bytes = non_utf8_stream(b"ok");
+        assert!(parse(checked_bytes).is_err());
+        assert!(parse_checked(stream(vec![root(), file()], json!({}))).is_err());
+
+        // Missing identity or zero inode leaves `has_identity` false.
+        let mut bytes = encode(&json!({"type":"started","stream_version":2,"root":"/sdcard","identity":true,"read_only":false}));
+        bytes.extend(encode(&json!({"type":"entries","entries":[
+            {"id":0,"parent":null,"name":"sdcard","kind":"directory","size":0,"mtime":1,"dev":1,"ino":10,"counted":true},
+            {"id":1,"parent":0,"name":"zero-ino","kind":"file","size":5,"mtime":1,"dev":1,"ino":0,"counted":true},
+            {"id":2,"parent":0,"name":"no-dev","kind":"file","size":5,"mtime":1,"ino":11,"counted":true}
+        ]})));
+        bytes.extend(encode(&json!({"type":"done","total_files":2,"total_dirs":1,"total_size":10,
+            "errors":0,"skipped":0,"scan_time_ms":1,"scan_threads":1,"serialize_ms":0,"send_ms":0,"bytes_sent":bytes.len(),
+            "unreadable_directories":{"ids":[],"omitted":0}})));
+        let parsed = parse_checked(bytes).unwrap();
+        assert!(parsed.nodes[0].has_identity);
+        assert!(!parsed.nodes[1].has_identity);
+        assert!(!parsed.nodes[2].has_identity);
     }
     #[test]
     fn modification_times_roll_up_and_only_version_two_streams_are_read() {
@@ -1004,7 +1099,7 @@ mod tests {
             bytes.extend(encode(&json!({"type":"entries","entries":entries})));
         }
         assert_eq!(
-            read_with_tree_budget(&mut Cursor::new(bytes), false, budget, |_| Ok(()))
+            read_with_tree_budget(&mut Cursor::new(bytes), false, false, budget, |_| Ok(()))
                 .err()
                 .expect("scan exceeds indexing limit"),
             format!(

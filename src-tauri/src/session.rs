@@ -56,6 +56,7 @@ pub(super) struct Connection {
     pub read_only: bool,
     pub scan_directory_errors: bool,
     pub upload_folders: bool,
+    pub checked_delete_v1: bool,
     /// The phone's own `ro.serialno`, when it reports a usable one. The same
     /// phone over USB and Wi-Fi has two ADB serials but one hardware serial.
     pub hardware_serial: Option<String>,
@@ -71,7 +72,7 @@ impl Connection {
         serial: String,
         read_only: bool,
     ) -> Self {
-        Self { address, token, serial, read_only, scan_directory_errors: true, upload_folders: true, hardware_serial: None }
+        Self { address, token, serial, read_only, scan_directory_errors: true, upload_folders: true, checked_delete_v1: true, hardware_serial: None }
     }
 }
 
@@ -261,6 +262,7 @@ impl Session {
                 read_only: false,
                 scan_directory_errors: false,
                 upload_folders: false,
+                checked_delete_v1: false,
                 hardware_serial: None,
             },
             scan_root: None,
@@ -284,6 +286,7 @@ impl Session {
     pub fn test_session_at(serial: &str, address: SocketAddr) -> Self {
         let mut session = Self::new(PathBuf::from("fixture-adb"), serial.into()).unwrap();
         session.connection.address = address;
+        session.connection.checked_delete_v1 = true;
         session
     }
 
@@ -499,6 +502,7 @@ impl Session {
         self.connection.read_only = handshake.read_only.unwrap();
         self.connection.scan_directory_errors = handshake.scan_directory_errors == Some(true);
         self.connection.upload_folders = handshake.upload_folders == Some(true);
+        self.connection.checked_delete_v1 = handshake.checked_delete_v1 == Some(true);
         Ok(format!(
             "{{\"daemon_pid\":\"{}\",\"ping_response\":{pong}}}",
             ready.pid

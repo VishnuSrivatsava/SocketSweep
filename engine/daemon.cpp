@@ -314,8 +314,13 @@ struct FileNode {
     int64_t                  mtime  = 0;
     bool                     has_mtime = false;
     std::vector<FileNode>    children;
+    uint64_t                 dev = 0;
+    uint64_t                 ino = 0;
+    bool                     has_identity = false;
+    int64_t                  mtime_nsec = 0;
+    bool                     has_mtime_nsec = false;
     // Only directory entries use these identities. Parallel jobs validate an
-    // opened directory before reading it; neither field is sent to the host.
+    // opened directory before reading it.
     dev_t                   device = 0;
     ino_t                   inode = 0;
 };
@@ -531,6 +536,7 @@ static FileNode scan(const std::string& path, const std::string& name,
     return node;
 }
 
+#include "checked_delete.h"
 #include "parallel_scan.h"
 #include "stream_scan.h"
 #include "file_read.h"
@@ -552,7 +558,7 @@ static void handle_client(int fd) {
     }
 
     if (cmd == "PING") {
-        out.write("{\"status\":\"ok\",\"message\":\"pong\",\"protocol_version\":6,\"scan_stream_version\":2,\"scan_directory_errors\":true,\"upload_folders\":true,\"uid\":");
+        out.write("{\"status\":\"ok\",\"message\":\"pong\",\"protocol_version\":6,\"scan_stream_version\":2,\"scan_directory_errors\":true,\"upload_folders\":true,\"checked_delete_v1\":true,\"uid\":");
         out.write(std::to_string(::geteuid()));
         out.write(",\"read_only\":");
         out.write(g_read_only ? "true" : "false");
@@ -576,6 +582,14 @@ static void handle_client(int fd) {
         out.write("{\"status\":\"ok\",\"message\":\"shutting down\"}\n");
         out.flush();
         g_running = 0;
+        return;
+    }
+    else if (cmd.rfind("DELETE_CHECKED ", 0) == 0) {
+        if (g_read_only) {
+            out.write("{\"status\":\"error\",\"message\":\"Root scans are read-only; deletion is disabled\"}\n");
+            return;
+        }
+        checked_delete::handle(fd, g_scan_root, cmd.substr(15), cfg::MAX_DEPTH, cfg::RECV_TIMEOUT_SEC);
         return;
     }
     else if (cmd.rfind("DELETE ", 0) == 0) {
@@ -650,11 +664,15 @@ static void handle_client(int fd) {
         return;
     }
     else if (cmd == "SCAN_STREAM" || cmd.rfind("SCAN_STREAM ", 0) == 0) {
-        stream_scan::handle(fd, cmd.size() > 11 ? cmd.substr(12) : cfg::DEFAULT_ROOT, false);
+        stream_scan::handle(fd, cmd.size() > 11 ? cmd.substr(12) : cfg::DEFAULT_ROOT, false, false);
         return;
     }
     else if (cmd == "SCAN_DETAIL" || cmd.rfind("SCAN_DETAIL ", 0) == 0) {
-        stream_scan::handle(fd, cmd.size() > 11 ? cmd.substr(12) : cfg::DEFAULT_ROOT, true);
+        stream_scan::handle(fd, cmd.size() > 11 ? cmd.substr(12) : cfg::DEFAULT_ROOT, true, false);
+        return;
+    }
+    else if (cmd == "SCAN_CHECKED" || cmd.rfind("SCAN_CHECKED ", 0) == 0) {
+        stream_scan::handle(fd, cmd.size() > 12 ? cmd.substr(13) : cfg::DEFAULT_ROOT, true, true);
         return;
     }
     else if (cmd == "SCAN" || cmd.rfind("SCAN ", 0) == 0) {
