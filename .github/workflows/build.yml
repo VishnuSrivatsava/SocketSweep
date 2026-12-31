@@ -228,7 +228,117 @@ jobs:
         if: matrix.platform == 'windows-arm64'
         run: rustup target add aarch64-pc-windows-msvc
       - name: Build Tauri app
+        if: runner.os != 'Windows' || github.event_name != 'push' || github.ref != 'refs/heads/main' || github.repository != 'VishnuSrivatsava/SocketSweep'
         run: npm run tauri -- build --verbose ${{ matrix.build_args }}
+
+      # ── SignPath test-signing (Windows, pushes to main only) ─────────────
+      # Signs only SocketSweep's own executable and installers, never Google's
+      # bundled adb.exe / AdbWinApi.dll / AdbWinUsbApi.dll. Switch tags to
+      # `release-signing` after SignPath imports the production certificate.
+      - name: Build Windows executable for SignPath
+        if: runner.os == 'Windows' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'VishnuSrivatsava/SocketSweep'
+        run: npm run tauri -- build --no-bundle --verbose ${{ matrix.build_args }}
+
+      - name: Stage unsigned SocketSweep.exe
+        if: runner.os == 'Windows' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'VishnuSrivatsava/SocketSweep'
+        shell: pwsh
+        run: |
+          $targetDir = if ("${{ matrix.platform }}" -eq "windows-arm64") { "src-tauri/target/aarch64-pc-windows-msvc/release" } else { "src-tauri/target/release" }
+          New-Item -ItemType Directory -Force -Path signpath-exe-in | Out-Null
+          Copy-Item -Force "$targetDir/SocketSweep.exe" signpath-exe-in/SocketSweep.exe
+
+      - name: Upload unsigned SocketSweep.exe for SignPath
+        if: runner.os == 'Windows' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'VishnuSrivatsava/SocketSweep'
+        id: upload_unsigned_exe
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signpath-unsigned-exe-${{ matrix.platform }}
+          path: signpath-exe-in
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Test-sign SocketSweep.exe with SignPath
+        if: runner.os == 'Windows' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'VishnuSrivatsava/SocketSweep'
+        uses: SignPath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: b1523e56-bc90-48ea-9666-e63b1ed5e482
+          project-slug: SocketSweep
+          signing-policy-slug: test-signing
+          artifact-configuration-slug: initial
+          github-artifact-id: ${{ steps.upload_unsigned_exe.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signpath-exe-out
+
+      - name: Install and verify test-signed SocketSweep.exe
+        if: runner.os == 'Windows' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'VishnuSrivatsava/SocketSweep'
+        shell: pwsh
+        run: |
+          $targetDir = if ("${{ matrix.platform }}" -eq "windows-arm64") { "src-tauri/target/aarch64-pc-windows-msvc/release" } else { "src-tauri/target/release" }
+          $signed = "signpath-exe-out/SocketSweep.exe"
+          if (-not (Test-Path $signed)) { throw "Signed executable missing: $signed" }
+          $sig = Get-AuthenticodeSignature $signed
+          if (-not $sig.SignerCertificate) { throw "Signed executable has no Authenticode signature: $($sig.StatusMessage)" }
+          Write-Host "Signed SocketSweep.exe: subject=$($sig.SignerCertificate.Subject) status=$($sig.Status)"
+          Copy-Item -Force $signed "$targetDir/SocketSweep.exe"
+          Remove-Item -Recurse -Force signpath-exe-in, signpath-exe-out
+
+      - name: Bundle Windows installers around signed executable
+        if: runner.os == 'Windows' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'VishnuSrivatsava/SocketSweep'
+        # Skip binary patching so Tauri does not rewrite SocketSweep.exe and break its signature.
+        run: npm run tauri -- bundle --no-sign --no-binary-patching --verbose ${{ matrix.build_args }}
+
+      - name: Stage unsigned Windows installers
+        if: runner.os == 'Windows' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'VishnuSrivatsava/SocketSweep'
+        shell: pwsh
+        run: |
+          $bundleDir = if ("${{ matrix.platform }}" -eq "windows-arm64") { "src-tauri/target/aarch64-pc-windows-msvc/release/bundle" } else { "src-tauri/target/release/bundle" }
+          New-Item -ItemType Directory -Force -Path signpath-installers-in | Out-Null
+          $msi = @(Get-ChildItem "$bundleDir/msi" -Filter "SocketSweep_*.msi")
+          $exe = @(Get-ChildItem "$bundleDir/nsis" -Filter "SocketSweep_*-setup.exe")
+          if ($msi.Count -ne 1 -or $exe.Count -ne 1) { throw "Expected 1 MSI and 1 NSIS setup.exe, found $($msi.Count) MSI and $($exe.Count) EXE" }
+          Copy-Item -Force $msi[0].FullName signpath-installers-in/
+          Copy-Item -Force $exe[0].FullName signpath-installers-in/
+
+      - name: Upload unsigned Windows installers for SignPath
+        if: runner.os == 'Windows' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'VishnuSrivatsava/SocketSweep'
+        id: upload_unsigned_installers
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signpath-unsigned-installers-${{ matrix.platform }}
+          path: signpath-installers-in
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Test-sign Windows installers with SignPath
+        if: runner.os == 'Windows' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'VishnuSrivatsava/SocketSweep'
+        uses: SignPath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: b1523e56-bc90-48ea-9666-e63b1ed5e482
+          project-slug: SocketSweep
+          signing-policy-slug: test-signing
+          artifact-configuration-slug: Windows_installers
+          github-artifact-id: ${{ steps.upload_unsigned_installers.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signpath-installers-out
+
+      - name: Install and verify test-signed Windows installers
+        if: runner.os == 'Windows' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'VishnuSrivatsava/SocketSweep'
+        shell: pwsh
+        run: |
+          $bundleDir = if ("${{ matrix.platform }}" -eq "windows-arm64") { "src-tauri/target/aarch64-pc-windows-msvc/release/bundle" } else { "src-tauri/target/release/bundle" }
+          $msi = @(Get-ChildItem "signpath-installers-out" -Filter "SocketSweep_*.msi")
+          $exe = @(Get-ChildItem "signpath-installers-out" -Filter "SocketSweep_*-setup.exe")
+          if ($msi.Count -ne 1 -or $exe.Count -ne 1) { throw "Expected 1 signed MSI and 1 signed NSIS setup.exe, found $($msi.Count) MSI and $($exe.Count) EXE" }
+          foreach ($file in @($msi[0], $exe[0])) {
+            $sig = Get-AuthenticodeSignature $file.FullName
+            if (-not $sig.SignerCertificate) { throw "Signed installer has no Authenticode signature: $($file.Name) ($($sig.StatusMessage))" }
+            Write-Host "Signed $($file.Name): subject=$($sig.SignerCertificate.Subject) status=$($sig.Status)"
+          }
+          Copy-Item -Force $msi[0].FullName "$bundleDir/msi/$($msi[0].Name)"
+          Copy-Item -Force $exe[0].FullName "$bundleDir/nsis/$($exe[0].Name)"
+          Remove-Item -Recurse -Force signpath-installers-in, signpath-installers-out
 
       - name: Verify macOS bundle identity
         if: runner.os == 'macOS'
