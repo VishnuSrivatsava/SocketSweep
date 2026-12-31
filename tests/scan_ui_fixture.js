@@ -457,7 +457,7 @@
         const groups = (duplicateSet ?? [])
           .map(ids => ids.filter(id => rootChildren.some(item => item.id === id)))
           .filter(ids => ids.length > 1)
-          .map(ids => ({ size: 1, copies: ids.length, reclaimable: ids.length - 1,
+          .map(ids => ({ size: 1, copies: ids.length, reclaimable: ids.length - 1, all_cleanup: false,
             files: ids.map((id, index) => { const entry = detail(id); return { node: { ...entry.node, modified: 1_600_000_000 + index * 86_400 }, path: entry.path }; }) }));
         return JSON.stringify({ ...scope(), checked: duplicateSet !== null, skip: 0, has_more: false,
           group_count: groups.length, copy_count: groups.reduce((sum, group) => sum + group.copies, 0),

@@ -119,6 +119,31 @@ struct Matches {
 }
 
 impl Catalog {
+    /// Whether `id` itself or any ancestor below shared storage matches a
+    /// Safe to clear rule (using the same `counted` and `size` conditions as
+    /// `cleanup_json`).
+    pub(super) fn is_cleanup_candidate(&self, id: u32, apk_cutoff: i64) -> bool {
+        let path = self.path(id);
+        let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+        let Some(rel) = shared_relative(&parts) else {
+            return false;
+        };
+        let mut current = id;
+        let mut depth = rel.len();
+        while depth >= 1 {
+            let node = &self.response.nodes[current as usize];
+            if node.counted && node.size > 0 && classify(&rel[..depth], node, apk_cutoff).is_some() {
+                return true;
+            }
+            if current == 0 {
+                break;
+            }
+            current = node.parent;
+            depth -= 1;
+        }
+        false
+    }
+
     /// Every live, counted, nonzero entry matching a rule. A matching folder
     /// is listed whole and never searched inside, so no item lies within
     /// another and each byte is counted once.
