@@ -457,7 +457,7 @@
         const groups = (duplicateSet ?? [])
           .map(ids => ids.filter(id => rootChildren.some(item => item.id === id)))
           .filter(ids => ids.length > 1)
-          .map(ids => ({ size: 1, copies: ids.length, reclaimable: ids.length - 1, all_cleanup: false,
+          .map(ids => ({ size: 1, copies: ids.length, reclaimable: ids.length - 1, all_cleanup: ids[0] === 20,
             files: ids.map((id, index) => { const entry = detail(id); return { node: { ...entry.node, modified: 1_600_000_000 + index * 86_400 }, path: entry.path }; }) }));
         return JSON.stringify({ ...scope(), checked: duplicateSet !== null, skip: 0, has_more: false,
           group_count: groups.length, copy_count: groups.reduce((sum, group) => sum + group.copies, 0),
@@ -1334,6 +1334,18 @@
     const keepRadios = group => [...group.querySelectorAll('input[type="radio"]')];
     check(keepRadios(duplicateGroups()[0])[0].checked && keepRadios(duplicateGroups()[0])[0].getAttribute("aria-label").includes("file-10"),
       "The oldest copy is not kept by default");
+    const cleanupGroup = duplicateGroups()[1];
+    check(cleanupGroup.textContent.includes("Every copy is in a Safe to clear location. Choose which copy to keep before deleting."),
+      "All-cleanup warning missing");
+    check(keepRadios(cleanupGroup).every(radio => !radio.checked) && cleanupGroup.querySelector('input[type="checkbox"]').disabled,
+      "All-cleanup group was selectable without an explicit Keep choice");
+    button("Select this page").click();
+    await waitFor(() => duplicateGroups()[0].querySelector('input[type="checkbox"]').checked, "Select this page did not select the safe group");
+    check(!cleanupGroup.querySelector('input[type="checkbox"]').checked
+      && document.querySelector("#duplicates-selection").textContent.startsWith("2 extra copies selected"),
+      "Select this page selected an all-cleanup group without a Keep choice");
+    button("Deselect this page").click();
+    await waitFor(() => !document.querySelector("#duplicates-delete"), "Deselect did not clear selection");
     check(!document.querySelector("#duplicates-delete"), "Delete offered before any set was chosen");
     keepRadios(duplicateGroups()[0])[2].click();
     duplicateGroups()[0].querySelector('input[type="checkbox"]').click();
@@ -1363,6 +1375,15 @@
     await waitFor(() => rows().length === 129, "Show folder did not open the map");
     button("Duplicates").click();
     await waitFor(() => duplicateGroups().length === 1, "Duplicate list did not survive a trip to the map");
+    const remainingCleanup = duplicateGroups()[0];
+    const selectPageButton = () => [...document.querySelectorAll("button")].find(item => item.textContent.trim() === "Select this page");
+    check(selectPageButton()?.disabled && remainingCleanup.querySelector('input[type="checkbox"]').disabled,
+      "All-cleanup group became selectable with no explicit Keep choice");
+    keepRadios(remainingCleanup)[0].click();
+    await waitFor(() => !remainingCleanup.querySelector('input[type="checkbox"]').disabled && !selectPageButton()?.disabled,
+      "Explicit Keep choice did not unlock the all-cleanup group");
+    check(remainingCleanup.textContent.includes("Safe to clear may remove your selected copy later."),
+      "All-cleanup reminder missing after choosing Keep");
     button("Storage map").click();
     await waitFor(() => rows().length === 129, "Map missing after duplicates");
 
