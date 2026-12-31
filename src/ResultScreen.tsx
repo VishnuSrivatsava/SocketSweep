@@ -45,6 +45,7 @@ export function ResultScreen({
   onFindDuplicates,
   onCancelDuplicates,
   busy: working,
+  reviewing = false,
   disconnected = false,
   deviceSerial,
   deviceLabel,
@@ -62,6 +63,8 @@ export function ResultScreen({
   onFindDuplicates?: () => Promise<DuplicatePage | null>;
   onCancelDuplicates?: () => void;
   busy: boolean;
+  /** True while confirmation details load; Rescan may still cancel it. */
+  reviewing?: boolean;
   disconnected?: boolean;
   deviceSerial: string;
   deviceLabel: string;
@@ -169,7 +172,7 @@ export function ResultScreen({
           )}
           <button
             id="btn-rescan"
-            disabled={busy} onClick={onRescan}
+            disabled={disconnected || (working && !reviewing)} onClick={onRescan}
             className="px-3 py-1.5 rounded-lg text-xs font-medium bg-zinc-800 text-zinc-300
               enabled:hover:bg-zinc-700 enabled:hover:text-zinc-100 border border-zinc-700/50
               disabled:opacity-50 disabled:cursor-not-allowed"
