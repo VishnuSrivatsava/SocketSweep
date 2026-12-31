@@ -434,6 +434,7 @@
         return JSON.stringify({ status: "archived", folder: "/Users/fixture/Archive", count: 3,
           archived: archived.map(file => ({ name: file.node.name, path: `/Users/fixture/Archive/${file.node.name}`, size: file.node.size, sha256: "b".repeat(64), source: file.path })),
           kept: [{ source: files[2].path, size: files[2].node.size, reason: "Changed on the phone since the scan", copy: `/Users/fixture/Archive/${files[2].node.name}` }],
+          unknown: [],
           removed: { files: 2, dirs: 0, size: archived.reduce((sum, file) => sum + file.node.size, 0) },
           summary: summary(), stopped: null, cancelled: false, scan_lost: false, caveat: null });
       }

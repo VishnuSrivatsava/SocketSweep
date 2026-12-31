@@ -1005,30 +1005,59 @@ fn delete_items(serial: String, generation: String, revision: u32, node_ids: Vec
     with_catalog(&serial, |catalog| catalog.check_delete_many(&generation, revision, &node_ids))?;
     let total = node_ids.len();
     let mut last = delete_in_order(&serial, &generation, revision, &node_ids, &|_| Ok(()))
-        .map_err(|(done, _, error)| format!("Deleted {done} of {total} items, then stopped: {error}"))?;
+        .map_err(|failure| {
+            if failure.dispatched {
+                format!("Deleted {} confirmed of {total} items (1 unconfirmed; rescan required): {}", failure.done, failure.error)
+            } else {
+                format!("Deleted {} of {total} items, then stopped: {}", failure.done, failure.error)
+            }
+        })?;
     last["message"] = format!("Deleted {total} items").into();
     Ok(last.to_string())
+}
+
+struct DeleteFailure {
+    done: usize,
+    /// True once `DELETE` was sent without receiving a confirmed `ok` reply.
+    dispatched: bool,
+    last: serde_json::Value,
+    error: String,
 }
 
 /// Deletes checked items in order; the caller holds the operation lock and
 /// has run `check_delete_many`. `before` runs ahead of each item and may stop
 /// the run. Returns the last result with `removed` totalled over every item,
-/// or how many were deleted, the partial totals and the error that stopped it.
-#[allow(clippy::type_complexity)]
+/// or how many were confirmed, whether the next item was already sent, the
+/// partial totals and the error that stopped it.
 fn delete_in_order(
     serial: &str,
     generation: &str,
     revision: u32,
     node_ids: &[u32],
     before: &dyn Fn(usize) -> Result<(), String>,
-) -> Result<serde_json::Value, (usize, serde_json::Value, String)> {
+) -> Result<serde_json::Value, DeleteFailure> {
+    delete_in_order_with(serial, generation, revision, node_ids, before, &|serial, path| {
+        daemon_command(serial, &format!("DELETE {path}"))
+    })
+}
+
+fn delete_in_order_with(
+    serial: &str,
+    generation: &str,
+    revision: u32,
+    node_ids: &[u32],
+    before: &dyn Fn(usize) -> Result<(), String>,
+    send: &dyn Fn(&str, &str) -> Result<String, String>,
+) -> Result<serde_json::Value, DeleteFailure> {
     let (mut size, mut files, mut dirs) = (0_u64, 0_u64, 0_u64);
     let mut last = serde_json::Value::Null;
     for (done, (node_id, revision)) in node_ids.iter().zip(revision..).enumerate() {
+        let mut dispatched = false;
         let step = (|| {
             before(done)?;
             let plan = with_catalog(serial, |catalog| catalog.prepare_delete(generation, revision, *node_id))?;
-            let response = daemon_command(serial, &format!("DELETE {}", plan.path));
+            dispatched = true;
+            let response = send(serial, &plan.path);
             let raw = finish_delete(serial, &plan, response)?;
             serde_json::from_str::<serde_json::Value>(&raw).map_err(|_| "Invalid deletion result".to_string())
         })();
@@ -1042,7 +1071,7 @@ fn delete_in_order(
             }
             Err(error) => {
                 last["removed"] = serde_json::json!({ "size": size, "files": files, "dirs": dirs });
-                return Err((done, last, error));
+                return Err(DeleteFailure { done, dispatched, last, error });
             }
         }
     }
@@ -1578,6 +1607,7 @@ async fn archive_files(
     let mut kept = checked.kept;
     let mut stopped = checked.stopped;
     let mut archived: Vec<(usize, export::Saved)> = Vec::new();
+    let mut unknown: Vec<(usize, export::Saved, String)> = Vec::new();
     let mut deletion = serde_json::Value::Null;
     let mut scan_lost = false;
     if !checked.verified.is_empty() {
@@ -1603,25 +1633,32 @@ async fn archive_files(
         };
         let outcome = match ready {
             Ok(()) => delete_in_order(&serial, &generation, revision, &ids, &before),
-            Err(error) => Err((0, serde_json::Value::Null, error)),
+            Err(error) => Err(DeleteFailure { done: 0, dispatched: false, last: serde_json::Value::Null, error }),
         };
-        let deleted = match outcome {
+        let (deleted, in_flight_unknown) = match outcome {
             Ok(value) => {
                 deletion = value;
-                ids.len()
+                (ids.len(), false)
             }
-            Err((done, value, error)) => {
-                deletion = value;
-                let error = if cancelled.load(Ordering::SeqCst) { archive::CANCELLED.to_string() } else { error };
+            Err(failure) => {
+                deletion = failure.last;
+                let error = if cancelled.load(Ordering::SeqCst) && !failure.dispatched { archive::CANCELLED.to_string() } else { failure.error };
                 // A failed DELETE discards the scan; a refusal before it does not.
-                scan_lost = with_catalog(&serial, |catalog| catalog.require_scope(&generation, revision + done as u32)).is_err();
+                scan_lost = failure.dispatched
+                    || with_catalog(&serial, |catalog| catalog.require_scope(&generation, revision + failure.done as u32)).is_err();
                 stopped = Some(error.clone());
-                done
+                (failure.done, failure.dispatched)
             }
         };
         for (position, (index, file)) in checked.verified.into_iter().enumerate() {
             if position < deleted {
                 archived.push((index, file));
+            } else if in_flight_unknown && position == deleted {
+                let reason = match &stopped {
+                    Some(error) => format!("Deletion could not be confirmed: {error}"),
+                    None => "Deletion could not be confirmed".into(),
+                };
+                unknown.push((index, file, reason));
             } else {
                 let reason = match &stopped {
                     Some(error) => format!("Copied and checked, but not deleted: {error}"),
@@ -1653,6 +1690,12 @@ async fn archive_files(
             "size": items[kept.index].plan.size,
             "reason": kept.reason,
             "copy": kept.copy,
+        })).collect::<Vec<_>>(),
+        "unknown": unknown.iter().map(|(index, file, reason)| serde_json::json!({
+            "source": items[*index].plan.path,
+            "size": items[*index].plan.size,
+            "reason": reason,
+            "copy": file.path,
         })).collect::<Vec<_>>(),
         "removed": removed,
         "summary": summary,
@@ -2138,5 +2181,70 @@ mod tests {
         drop(guard);
         let elapsed = waiter.join().unwrap();
         assert!(elapsed >= Duration::from_millis(40) && elapsed < Duration::from_secs(1), "{elapsed:?}");
+    }
+
+    #[test]
+    fn delete_in_order_distinguishes_dispatched_failures_from_unsent_stops() {
+        let _globals = TEST_GLOBALS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let serial = "delete-order-test";
+        let make_catalog = || {
+            let mut bytes = Vec::new();
+            let push = |out: &mut Vec<u8>, kind: &str, data: serde_json::Value| {
+                // Keep `type` before `data` to match the scan stream wire contract.
+                let body = format!(r#"{{"type":"{kind}","data":{data}}}"#);
+                out.extend_from_slice(&(body.len() as u32).to_be_bytes());
+                out.extend_from_slice(body.as_bytes());
+            };
+            push(&mut bytes, "started", serde_json::json!({
+                "stream_version": 2, "root": "/sdcard", "read_only": false
+            }));
+            push(&mut bytes, "entries", serde_json::json!({
+                "entries": [
+                    {"id": 0, "parent": null, "name": "sdcard", "kind": "directory", "size": 0, "mtime": 1, "counted": true},
+                    {"id": 1, "parent": 0, "name": "a.jpg", "kind": "file", "size": 5, "mtime": 1, "counted": true},
+                    {"id": 2, "parent": 0, "name": "b.jpg", "kind": "file", "size": 7, "mtime": 1, "counted": true},
+                    {"id": 3, "parent": 0, "name": "c.jpg", "kind": "file", "size": 9, "mtime": 1, "counted": true}
+                ]
+            }));
+            let wire_bytes = bytes.len();
+            push(&mut bytes, "done", serde_json::json!({
+                "total_files": 3, "total_dirs": 1, "total_size": 21,
+                "errors": 0, "skipped": 0, "scan_time_ms": 1, "scan_threads": 1,
+                "serialize_ms": 0, "send_ms": 0, "bytes_sent": wire_bytes
+            }));
+            let response = scan_stream::read(&mut std::io::Cursor::new(bytes), false, |_| Ok(())).unwrap();
+            scan_store::Catalog::new(response, "gen-1".into()).for_device(serial.into())
+        };
+
+        // Case 1: first DELETE succeeds, second DELETE loses its reply after dispatch.
+        use std::sync::atomic::AtomicUsize;
+        scan_stores().unwrap().insert(serial.into(), make_catalog());
+        let calls = AtomicUsize::new(0);
+        let err = delete_in_order_with(serial, "gen-1", 0, &[1, 2, 3], &|_| Ok(()), &|_, _| {
+            if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                Ok(r#"{"status":"ok","message":"deleted"}"#.into())
+            } else {
+                Err("connection lost".into())
+            }
+        }).err().expect("lost reply must fail");
+        assert_eq!(err.done, 1);
+        assert!(err.dispatched, "lost reply after sending DELETE must be marked dispatched");
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "third item must never be attempted");
+        assert!(!scan_stores().unwrap().contains_key(serial), "scan must be discarded");
+
+        // Case 2: stopped by `before` ahead of the second DELETE -> not dispatched.
+        scan_stores().unwrap().insert(serial.into(), make_catalog());
+        let calls = AtomicUsize::new(0);
+        let err = delete_in_order_with(serial, "gen-1", 0, &[1, 2, 3], &|done| {
+            if done == 1 { Err(archive::CANCELLED.into()) } else { Ok(()) }
+        }, &|_, _| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Ok(r#"{"status":"ok","message":"deleted"}"#.into())
+        }).err().expect("cancel must stop");
+        assert_eq!(err.done, 1);
+        assert!(!err.dispatched, "stop before sending DELETE must not be marked dispatched");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        scan_stores().unwrap().remove(serial);
+        scan_history::clear_comparison(serial);
     }
 }

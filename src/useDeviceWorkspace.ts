@@ -437,18 +437,27 @@ export function useDeviceWorkspace(
       for (const file of result.kept) {
         log(`[ARCHIVE] Kept ${file.source} on the phone: ${file.reason}${file.copy ? ` (a copy is at ${file.copy})` : ""}`);
       }
+      for (const file of result.unknown) {
+        log(`[ARCHIVE] Unconfirmed ${file.source}: ${file.reason} (a verified copy is at ${file.copy}). Rescan before relying on the phone copy.`);
+      }
       if (result.summary) {
         snapshot.current = result.summary;
         setScanData(result.summary);
       }
       const archived = result.archived.length;
       const kept = result.kept.length;
-      const message = archived === 0
+      const unknown = result.unknown.length;
+      const parts: string[] = [];
+      if (kept) parts.push(`${kept.toLocaleString("en-US")} kept on the phone`);
+      if (unknown) parts.push(`${unknown.toLocaleString("en-US")} unconfirmed (rescan the phone)`);
+      const message = archived === 0 && unknown === 0
         ? `Nothing archived; ${kept.toLocaleString("en-US")} ${kept === 1 ? "file stays" : "files stay"} on the phone`
-        : `Archived ${archived.toLocaleString("en-US")} of ${count.toLocaleString("en-US")} files to ${result.folder}, freeing ${formatBytes(result.removed.size)}`
-          + (kept ? ` · ${kept.toLocaleString("en-US")} kept on the phone` : "");
+        : archived === 0
+          ? `Nothing confirmed archived; ${parts.join(" · ")}`
+          : `Archived ${archived.toLocaleString("en-US")} of ${count.toLocaleString("en-US")} files to ${result.folder}, freeing ${formatBytes(result.removed.size)}`
+            + (parts.length ? ` · ${parts.join(" · ")}` : "");
       toast(result.stopped && !result.cancelled ? `${message}. Stopped: ${result.stopped}` : message,
-        kept === 0 ? "success" : result.stopped && !result.cancelled ? "error" : "info");
+        unknown > 0 || (result.stopped && !result.cancelled) ? "error" : kept === 0 ? "success" : "info");
       log(`[ARCHIVE] ${message}${result.stopped ? `. Stopped: ${result.stopped}` : ""}`);
       if (result.caveat) toast(result.caveat, "info");
       if (result.scanLost) {

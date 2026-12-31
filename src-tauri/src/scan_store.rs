@@ -2292,7 +2292,7 @@ mod tests {
         // A failure stops the run and discards the scan.
         let paths = install(vec![ok, failed, ok]);
         let error = crate::delete_items("phone".into(), "generation".into(), 0, vec![1, 2, 3]).unwrap_err();
-        assert!(error.starts_with("Deleted 1 of 3 items, then stopped: Permission denied"), "{error}");
+        assert!(error.starts_with("Deleted 1 confirmed of 3 items (1 unconfirmed; rescan required): Permission denied"), "{error}");
         assert_eq!(paths.try_iter().count(), 2, "kept deleting after a failure");
         assert!(crate::get_scan_view("phone".into(), "generation".into(), 1, 0, None, None).is_err());
 
