@@ -228,7 +228,7 @@ jobs:
         if: matrix.platform == 'windows-arm64'
         run: rustup target add aarch64-pc-windows-msvc
       - name: Build Tauri app
-        if: !(runner.os == 'Windows' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'VishnuSrivatsava/SocketSweep')
+        if: runner.os != 'Windows' || github.event_name != 'push' || github.ref != 'refs/heads/main' || github.repository != 'VishnuSrivatsava/SocketSweep'
         run: npm run tauri -- build --verbose ${{ matrix.build_args }}
 
       # ── SignPath test-signing (Windows, pushes to main only) ─────────────
