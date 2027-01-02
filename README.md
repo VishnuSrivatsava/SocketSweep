@@ -64,6 +64,8 @@ To install on macOS using the Homebrew tap:
 brew install --cask vishnusrivatsava/tap/socketsweep
 ```
 
+First launch on macOS: the app is ad hoc signed, so follow the [macOS first-launch note](docs/install.md#macos-note) (**Open Anyway** in System Settings or `xattr -cr /Applications/SocketSweep.app`).
+
 Your phone needs Android 12 or newer. See [install notes](docs/install.md)
 for opening the app on macOS the first time, AppImage updates, Arch Linux and
 Windows upgrades.
