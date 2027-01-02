@@ -29,8 +29,40 @@ h1 { font-size:clamp(48px,4.9vw,66px) }
 em { font-style:normal; color:var(--accent-bright) }
 p,small,li { color:var(--sub) }
 .hero p { font-size:18px; max-width:490px; margin:22px 0 30px }
-.stats { margin-top:16px; color:var(--sub); font-size:14px }
-.stats small { display:block; margin-top:2px; font-size:12px; color:var(--muted) }
+.hero-copy { container-type:inline-size; min-width:0 }
+.hero-copy > small span::before { content:" · " }
+.stats { display:flex; align-items:center; margin:22px 0 12px; font-size:14px; line-height:1.3; color:var(--sub) }
+.stats > *,.stats b,.stats span,.stats button { display:flex; align-items:center }
+.stats > * { gap:6px }
+.stats a { color:inherit; font-weight:400; border-left:1px solid var(--line); padding-left:16px; margin-left:16px }
+.stats a:hover,.stats button:hover { color:var(--ink) }
+.stats b { font-size:18px; font-weight:650; gap:7px; color:var(--ink) }
+.stats svg { width:17px; height:17px; fill:none; stroke:var(--accent-bright); stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round }
+.stats button { anchor-name:--downloads; justify-content:center; width:24px; height:24px; color:inherit; margin:0 -4px 0 2px; border-radius:50% }
+.stats button:focus-visible { outline-offset:-2px }
+.stats button svg { width:15px; height:15px; stroke:currentColor }
+#download-info { width:min(290px,90vw); padding:12px 16px; border:1px solid var(--line); border-radius:8px; background:var(--surface); color:var(--ink); font-size:14px }
+@supports (top:anchor(bottom)) {
+  #download-info {
+    position-anchor:--downloads;
+    inset:calc(anchor(bottom) + 6px) auto auto max(5vw,calc(anchor(center) - 145px));
+    margin:0;
+    position-try-fallbacks:flip-block;
+  }
+}
+.stats a:last-child span { display:none }
+@container (max-width:505px) {
+  .stats a:last-child span { display:flex }
+  .stats { max-width:370px; justify-content:space-between }
+  .stats > * { flex-direction:column; gap:2px; font-size:13px }
+  .stats span { min-height:24px }
+  .stats a { padding-left:min(5cqi,18px); margin-left:0 }
+  .stats b { font-size:clamp(15px,5cqi,18px); gap:4px }
+}
+@container (max-width:410px) {
+  .hero-copy > small span { display:block }
+  .hero-copy > small span::before { content:none }
+}
 .actions { gap:22px; flex-wrap:wrap; margin-bottom:16px }
 .actions a { gap:10px }
 .actions .primary { color:#061614; background:var(--accent); border-radius:8px; padding:13px 20px; font-weight:600 }
@@ -106,4 +138,9 @@ footer p a { color:inherit; font-weight:inherit }
   #tiles:not(.nested) > :nth-child(6) { grid-column:span 3; padding-inline:4px; font-size:12px }
   #tiles:not(.nested) small { font-size:11px }
   footer div { width:100% }
+}
+@media(max-width:350px) {
+  .actions { gap:10px }
+  .actions .primary { padding-inline:8px }
+  .actions a { font-size:13px; gap:4px }
 }

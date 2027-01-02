@@ -33,7 +33,7 @@
   </header>
   <main id="main">
     <section class="hero">
-      <div>
+      <div class="hero-copy">
         <div class="eyebrow"><i></i> Free &amp; open source</div>
         <h1>See what’s filling up your <em>Android.</em></h1>
         <p>Fast, open-source Android storage analyzer that skips slow MTP over USB — interactive treemap, safe cleanup, duplicates, and two-way file transfers.</p>
@@ -41,10 +41,24 @@
           <a class="primary" href="#download"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></svg>Get SocketSweep</a>
           <a href="https://youtu.be/ttsc6Xf6Xb4"><span class="play">▶</span> Watch demo</a>
         </div>
-        <small>Android 12+ · USB debugging required · No phone app to install</small>
-        <div class="stats"><b>{{downloads}}</b> downloads · <b>{{stars}}</b> GitHub stars · {{version}}
-          <small>GitHub release downloads across all stable versions. Microsoft Store installs tracked separately.</small>
+        <div class="stats">
+          <div>
+            <b><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></svg>{{downloads}}</b>
+            <span>downloads<button type="button" popovertarget="download-info" aria-label="How downloads are counted">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.5"/></svg>
+            </button></span>
+          </div>
+          <a href="https://github.com/VishnuSrivatsava/SocketSweep" aria-label="Star SocketSweep on GitHub ({{stars}} stars)">
+            <b><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m12 2 3.1 6.5 7.1 1-5.1 5 1.2 7.1-6.3-3.4-6.3 3.4 1.2-7.1-5.1-5 7.1-1Z"/></svg>{{stars}}</b>
+            <span>GitHub stars</span>
+          </a>
+          <a href="https://github.com/VishnuSrivatsava/SocketSweep/releases/latest" aria-label="Latest release {{version}}">
+            <b><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 3h9l10 10-9 9L3 12Z"/><circle cx="8" cy="8" r="1"/></svg>{{version}}</b>
+            <span>latest</span>
+          </a>
         </div>
+        <div id="download-info" popover>Counts app downloads from stable GitHub releases, including updates and repeat downloads. Excludes Microsoft Store installs.</div>
+        <small>Android 12+ · USB debugging required <span>No phone app to install</span></small>
       </div>
       <figure>
         <div class="panel">
