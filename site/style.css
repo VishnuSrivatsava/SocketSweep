@@ -29,6 +29,8 @@ h1 { font-size:clamp(48px,4.9vw,66px) }
 em { font-style:normal; color:var(--accent-bright) }
 p,small,li { color:var(--sub) }
 .hero p { font-size:18px; max-width:490px; margin:22px 0 30px }
+.stats { margin-top:16px; color:var(--sub); font-size:14px }
+.stats small { display:block; margin-top:2px; font-size:12px; color:var(--muted) }
 .actions { gap:22px; flex-wrap:wrap; margin-bottom:16px }
 .actions a { gap:10px }
 .actions .primary { color:#061614; background:var(--accent); border-radius:8px; padding:13px 20px; font-weight:600 }
