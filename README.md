@@ -39,14 +39,20 @@ screenshot above took 13.7 seconds.
 
 | Platform | Files |
 | --- | --- |
-| Windows (x64) | [Microsoft Store](https://apps.microsoft.com/detail/9nzm7khhsd1n), `.exe` installer, `.msi` |
-| Windows (ARM64) | `.exe` installer, `.msi` |
+| Windows (x64) | [Microsoft Store](https://apps.microsoft.com/detail/9nzm7khhsd1n), [WinGet](https://github.com/microsoft/winget-pkgs/tree/master/manifests/v/VishnuSrivatsava/SocketSweep), `.exe` installer, `.msi` |
+| Windows (ARM64) | [WinGet](https://github.com/microsoft/winget-pkgs/tree/master/manifests/v/VishnuSrivatsava/SocketSweep), `.exe` installer, `.msi` |
 | macOS 13.3+ (Apple Silicon, Intel) | `.dmg` |
 | Linux | AppImage, `.deb` |
 
 Get standalone installers from the [latest release](https://github.com/VishnuSrivatsava/SocketSweep/releases/latest).
 
-To install the Microsoft Store version on Windows x64 using WinGet:
+To install the standalone setup `.exe` on Windows (x64 or ARM64) using WinGet:
+
+```powershell
+winget install VishnuSrivatsava.SocketSweep
+```
+
+Or install the Microsoft Store version on Windows x64:
 
 ```powershell
 winget install --id 9NZM7KHHSD1N --source msstore
