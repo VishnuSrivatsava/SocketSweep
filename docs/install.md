@@ -16,6 +16,8 @@ Use the Linux AppImage. Make the downloaded AppImage executable, then open it ([
 
 Quit SocketSweep before upgrading and use the same installer format (`.exe` or `.msi`) as your existing installation.
 
+`winget install VishnuSrivatsava.SocketSweep` installs and upgrades the setup `.exe` on Windows x64 and ARM64. Continue using the `.msi` for an existing MSI installation, or the Microsoft Store (`winget install --id 9NZM7KHHSD1N --source msstore`) for an existing Store installation.
+
 ## Windows uninstall
 
 Open **Settings → Apps → Installed apps**, find **SocketSweep**, and choose
